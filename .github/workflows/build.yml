@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,3 +41,14 @@ jobs:
         with:
           name: metro-reminder-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Release APK (direct download)
+        uses: ncipollo/release-action@v1
+        with:
+          tag: latest
+          name: Latest Debug Build
+          artifacts: app/build/outputs/apk/debug/app-debug.apk
+          allowUpdates: true
+          replacesArtifacts: true
+          prerelease: true
+          body: "自动构建的 Debug APK，可直接下载安装。"
