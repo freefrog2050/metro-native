@@ -9,11 +9,27 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.location.GnssStatus;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.media.AudioAttributes;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+import android.speech.tts.TextToSpeech;
 import android.telephony.CellInfo;
 import android.telephony.CellInfoGsm;
 import android.telephony.CellInfoLte;
@@ -22,6 +38,7 @@ import android.telephony.CellInfoWcdma;
 import android.telephony.CellSignalStrength;
 import android.telephony.PhoneStateListener;
 import android.telephony.TelephonyManager;
+import android.text.TextUtils;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
@@ -34,26 +51,41 @@ import org.json.JSONObject;
 import java.util.List;
 
 /**
- * 前台跟踪服务：
- *  - 常驻通知（保活，切后台/锁屏也不被杀）
- *  - 读取服务基站小区（Cell Identity），检测"小区切换"→ 视为过一站
- *  - 同时跑 ETA 时刻表引擎做先验；小区切换用来校正时间漂移
- *  - 进度回传给 MainActivity → WebView（驱动原有提醒/校验 UI）
- *  - 进度也写进常驻通知，后台时也能看到当前/下一站
+ * 前台跟踪服务（真后台保活）：
+ *  - 三阶段状态机：WAITING（等待发车）→ RUNNING（行程中）→ ARRIVED（到达）
+ *  - 三源融合定位：GPS(LocationManager+GnssStatus) + 惯性(线性加速度) + 基站小区
+ *      · 点“开始行程”后进入 WAITING，只有检测到“车动了”才转入 RUNNING 真正起算
+ *        （考虑进站/停靠的停车时间，不会一开就跑）
+ *      · RUNNING 阶段 ETA 时刻表为先验，基站切换/ GPS 位移交叉验证、互相校正
+ *  - 到站 / 换乘 / 即将到达：弹前台全屏窗（后台也弹）+ 震动 + 铃声(ALARM) + 语音播报
+ *  - 实时把状态(阶段/GPS卫星数/基站/是否在动)回传给 UI
  */
 public class TrackService extends Service {
 
     public static final String ACTION_START = "com.metro.reminder.START";
     public static final String ACTION_STOP = "com.metro.reminder.STOP";
 
-    private static final String CHANNEL = "trip_track";
+    private static final String CH_TRACK = "trip_track";     // 常驻通知（低优）
+    private static final String CH_ALERT = "trip_alert";     // 提醒通知（高优，可穿透勿扰）
     private static final int NOTIF_ID = 1;
-    private static final long TICK_MS = 1000;          // ETA 刷新间隔
-    private static final long CELL_POLL_MS = 5000;     // 小区轮询间隔（回调不可靠时的兜底）
-    private static final long DWELL_MS = 6000;         // 小区需稳定停留多久才算一次切换
+    private static final int ALERT_ID = 2;
+
+    private static final long TICK_MS = 1000;
+    private static final long CELL_POLL_MS = 5000;           // 小区轮询兜底
+    private static final long DWELL_MS = 6000;               // 小区需稳定停留时长才算一次切换
+    private static final long WAIT_TIMEOUT_MS = 90000;       // 等待发车兜底：超时按时刻表起算
+    private static final float AVG_SEG_M = 1300f;            // 平均站距(米)，用于 GPS 位移换算站序
+    private static final int PHASE_WAITING = 0;
+    private static final int PHASE_RUNNING = 1;
+    private static final int PHASE_ARRIVED = 2;
 
     public interface ProgressListener {
         void onProgress(int idx);
+    }
+
+    /** 状态回传给 UI（JSON 字符串） */
+    public interface StatusListener {
+        void onStatus(String json);
     }
 
     private final IBinder binder = new LocalBinder();
@@ -62,29 +94,54 @@ public class TrackService extends Service {
     }
 
     private ProgressListener listener;
-    private TelephonyManager tm;
-    private EtaEngine eta;
+    private StatusListener statusListener;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
+    // 行程数据
     private String[] stations;
     private int displayIndex = 0;
     private int lastIndex = 0;
     private boolean running = false;
+    private int phase = PHASE_WAITING;
+    private long waitStart = 0;
+    private boolean finalAlerted = false;
 
-    // 小区切换"稳定停留"判定
+    private EtaEngine eta;
+
+    // 基站
+    private TelephonyManager tm;
+    private String lastServingCell = null;
     private String pendingCell = null;
     private long pendingSince = 0;
-    private String lastServingCell = null;
     private int cellPollCount = 0;
+    private boolean cellAvailable = false;
+
+    // GPS
+    private LocationManager lm;
+    private int gpsSats = 0;
+    private boolean hasGps = false;
+    private boolean hasGpsFix = false;
+    private float lastSpeed = 0;
+    private Location lastLoc = null;
+    private float gpsDist = 0;            // 自发车起累计位移(米)
+    private long lastGpsTs = 0;
+
+    // 惯性
+    private SensorManager sm;
+    private boolean inertiaMoving = false;
+    private long inertiaPulseTs = 0;
+
+    // 媒体
+    private Vibrator vibrator;
+    private TextToSpeech tts;
+
+    private boolean moving = false;
 
     @Override
-    public IBinder onBind(Intent intent) {
-        return binder;
-    }
+    public IBinder onBind(Intent intent) { return binder; }
 
-    public void setProgressListener(ProgressListener l) {
-        this.listener = l;
-    }
+    public void setProgressListener(ProgressListener l) { this.listener = l; }
+    public void setStatusListener(StatusListener l) { this.statusListener = l; }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -116,25 +173,108 @@ public class TrackService extends Service {
             }
 
             eta = new EtaEngine(seg);
-            eta.resyncTo(0, System.currentTimeMillis());
+            // 注意：等待发车阶段不锚定 ETA，等真正发车再 resyncTo(0, now)
             displayIndex = 0;
             lastIndex = stations.length - 1;
+            phase = PHASE_WAITING;
+            waitStart = System.currentTimeMillis();
+            finalAlerted = false;
             running = true;
 
-            startForeground(NOTIF_ID, buildNotification(currentName(), nextName()));
+            createChannels();
+            initMedia();
+            startForeground(NOTIF_ID, buildTrackNotification());
+
             setupCell();
+            setupGps();
+            setupInertia();
+
+            pushStatus();
             handler.post(tick);
         } catch (JSONException e) {
             Log.e("TrackService", "initTrip parse error", e);
         }
     }
 
-    // ===== 基站小区 =====
+    // ===================== 等待发车 / 推进 主循环 =====================
+
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) return;
+            updateMoving();
+
+            if (phase == PHASE_WAITING) {
+                if (checkDepart() || (System.currentTimeMillis() - waitStart >= WAIT_TIMEOUT_MS)) {
+                    depart();
+                }
+            } else if (phase == PHASE_RUNNING) {
+                int fused = fusedIndex();
+                if (fused != displayIndex && fused <= lastIndex) {
+                    displayIndex = fused;
+                    push();   // 触发 JS 端的前一站/换乘/到达提醒判定
+                }
+            }
+
+            pushStatus();
+            handler.postDelayed(this, TICK_MS);
+        }
+    };
+
+    /** 是否检测到“车动了”——多源融合判定 */
+    private boolean checkDepart() {
+        long now = System.currentTimeMillis();
+        boolean gpsMove = hasGpsFix && (now - lastGpsTs < 5000) && (lastSpeed > 2.2f || gpsDist > 45f);
+        boolean cellMove = pendingCell != null && (now - pendingSince >= DWELL_MS)
+                && !TextUtils.equals(pendingCell, lastServingCell);
+        boolean inertiaMove = inertiaMoving;
+        // 任一证据充分即认为发车；惯性单独出现也接受（地铁起步加速度明显）
+        return gpsMove || cellMove || inertiaMove;
+    }
+
+    private void depart() {
+        if (phase == PHASE_RUNNING) return;
+        phase = PHASE_RUNNING;
+        eta.resyncTo(0, System.currentTimeMillis());
+        gpsDist = 0;
+        lastLoc = null;
+        pendingCell = null;
+        pendingSince = 0;
+        Log.i("TrackService", "depart -> RUNNING");
+    }
+
+    /** 手动确认已发车（UI 按钮回退方案，防止检测器失效永远卡在等待） */
+    public void forceDepart() {
+        if (phase == PHASE_WAITING) depart();
+    }
+
+    /** ETA 先验 + GPS 位移交叉验证，融合站序 */
+    private int fusedIndex() {
+        int etaIdx = eta.currentIndex();
+        int gpsIdx = hasGpsFix && gpsDist > 150f ? Math.round(gpsDist / AVG_SEG_M) : etaIdx;
+        int fused;
+        if (hasGpsFix && gpsDist > 150f) {
+            fused = Math.round(etaIdx * 0.6f + gpsIdx * 0.4f);   // GPS 真有信号时参与纠偏
+        } else {
+            fused = etaIdx;
+        }
+        return Math.min(fused, lastIndex);
+    }
+
+    private void updateMoving() {
+        long now = System.currentTimeMillis();
+        boolean gpsMove = hasGpsFix && (now - lastGpsTs < 5000) && (lastSpeed > 1.5f);
+        boolean inertiaMove = inertiaMoving && (now - inertiaPulseTs < 4000);
+        this.moving = gpsMove || inertiaMove
+                || (pendingCell != null && (now - pendingSince >= DWELL_MS)
+                && !TextUtils.equals(pendingCell, lastServingCell));
+    }
+
+    // ===================== 基站小区 =====================
 
     private void setupCell() {
         tm = (TelephonyManager) getSystemService(Context.TELEPHONY_SERVICE);
         if (tm == null) return;
-        // LISTEN_CELL_INFO 仅 Android 10+ 存在；旧系统靠 tick 里的 getAllCellInfo 轮询兜底
         if (Build.VERSION.SDK_INT >= 29) {
             try {
                 tm.listen(cellListener, PhoneStateListener.LISTEN_CELL_INFO);
@@ -146,17 +286,15 @@ public class TrackService extends Service {
 
     private final PhoneStateListener cellListener = new PhoneStateListener() {
         @Override
-        public void onCellInfoChanged(List<CellInfo> cellInfo) {
-            onCells(cellInfo);
-        }
+        public void onCellInfoChanged(List<CellInfo> cellInfo) { onCells(cellInfo); }
     };
 
-    /** 从小区列表里挑出"当前服务小区"（已注册 + 信号最强） */
     private void onCells(List<CellInfo> list) {
         if (list == null || list.isEmpty()) return;
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) return;
 
+        cellAvailable = true;
         String best = null;
         int bestDbm = -999;
         for (CellInfo ci : list) {
@@ -168,10 +306,9 @@ public class TrackService extends Service {
         if (best == null) return;
 
         long now = System.currentTimeMillis();
-        if (best.equals(lastServingCell)) { pendingCell = null; return; }
+        if (TextUtils.equals(best, lastServingCell)) { pendingCell = null; return; }
 
-        // 需稳定停留 DWELL_MS 才确认一次切换，避免邻区抖动误判
-        if (pendingCell == null || !pendingCell.equals(best)) {
+        if (pendingCell == null || !TextUtils.equals(pendingCell, best)) {
             pendingCell = best;
             pendingSince = now;
             return;
@@ -205,8 +342,9 @@ public class TrackService extends Service {
         return "X-" + ci.getCellConnectionStatus();
     }
 
+    /** 基站切换 → 过一站（仅在行程中校正 ETA） */
     private void onHandover() {
-        if (!running) return;
+        if (!running || phase != PHASE_RUNNING) return;
         int ni = Math.min(displayIndex + 1, lastIndex);
         if (ni != displayIndex) {
             displayIndex = ni;
@@ -215,77 +353,249 @@ public class TrackService extends Service {
         }
     }
 
-    // ===== ETA 主循环 =====
+    // ===================== GPS =====================
 
-    private final Runnable tick = new Runnable() {
+    private void setupGps() {
+        lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        if (lm == null) return;
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 24) {
+                lm.registerGnssStatusCallback(gnssCallback, handler);
+            }
+        } catch (Exception e) { Log.e("TrackService", "gnss", e); }
+        try {
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, gpsListener, Looper.getMainLooper());
+                hasGps = true;
+            }
+        } catch (Exception e) { Log.e("TrackService", "gps req", e); }
+    }
+
+    private final GnssStatus.Callback gnssCallback = new GnssStatus.Callback() {
         @Override
-        public void run() {
-            if (!running) return;
-            int ei = eta.currentIndex();
-            if (ei != displayIndex && ei <= lastIndex) {
-                displayIndex = ei;
-                push();
-            }
-            // 兜底轮询小区（部分机型 onCellInfoChanged 不触发）；仅 Android 10+ 调用 API29 方法
-            cellPollCount++;
-            if (Build.VERSION.SDK_INT >= 29 && tm != null && cellPollCount * TICK_MS >= CELL_POLL_MS) {
-                cellPollCount = 0;
-                try {
-                    if (ContextCompat.checkSelfPermission(TrackService.this, Manifest.permission.ACCESS_FINE_LOCATION)
-                            == PackageManager.PERMISSION_GRANTED) {
-                        onCells(tm.getAllCellInfo());
-                    }
-                } catch (Exception ignored) {}
-            }
-            handler.postDelayed(this, TICK_MS);
+        public void onSatelliteStatusChanged(GnssStatus status) {
+            gpsSats = status.getSatelliteCount();
+            hasGps = gpsSats > 0;
         }
     };
 
-    // ===== 由 JS 桥调用 =====
+    private final LocationListener gpsListener = new LocationListener() {
+        @Override
+        public void onLocationChanged(Location loc) {
+            if (loc == null) return;
+            hasGpsFix = true;
+            if (loc.hasSpeed()) lastSpeed = loc.getSpeed();
+            if (lastLoc != null) gpsDist += lastLoc.distanceTo(loc);
+            lastLoc = loc;
+            lastGpsTs = System.currentTimeMillis();
+        }
+        @Override public void onStatusChanged(String provider, int status, android.os.Bundle extras) {}
+        @Override public void onProviderEnabled(String provider) { hasGps = true; }
+        @Override public void onProviderDisabled(String provider) { hasGps = false; }
+    };
+
+    // ===================== 惯性（线性加速度） =====================
+
+    private void setupInertia() {
+        sm = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sm == null) return;
+        Sensor acc = sm.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+        if (acc != null) {
+            try { sm.registerListener(sensorListener, acc, SensorManager.SENSOR_DELAY_NORMAL); } catch (Exception e) {}
+        }
+    }
+
+    private final SensorEventListener sensorListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent e) {
+            if (e.sensor.getType() == Sensor.TYPE_LINEAR_ACCELERATION) {
+                float x = e.values[0], y = e.values[1], z = e.values[2];
+                float mag = (float) Math.sqrt(x * x + y * y + z * z);
+                if (mag > 1.2f) {                       // 明显加速脉冲（地铁起步）
+                    inertiaMoving = true;
+                    inertiaPulseTs = System.currentTimeMillis();
+                } else if (System.currentTimeMillis() - inertiaPulseTs > 4000) {
+                    inertiaMoving = false;
+                }
+            }
+        }
+        @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
+
+    // ===================== 提醒（弹窗+震动+铃声+语音） =====================
+
+    public void fireAlert(String stationName, int isFinal, String type) {
+        String title;
+        if ("pre_transfer".equals(type) || "pre_final".equals(type)) title = "即将到达";
+        else if ("transfer".equals(type)) title = "换乘站";
+        else if ("arrive".equals(type)) title = "已到站";
+        else title = "提醒";
+
+        showAlertNotification(title, stationName, isFinal == 1);
+        vibrate();
+        playRingtone();
+        speak(title + (stationName == null ? "" : (" " + stationName + " 站")));
+    }
+
+    private void showAlertNotification(String title, String station, boolean isFinal) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        Intent ai = new Intent(this, AlertActivity.class);
+        ai.putExtra("title", title);
+        ai.putExtra("station", station == null ? "" : station);
+        ai.putExtra("isFinal", isFinal);
+        PendingIntent fpi = PendingIntent.getActivity(this, ALERT_ID,
+                ai, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Notification n = new NotificationCompat.Builder(this, CH_ALERT)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText((station == null ? "" : station + " 站") + (isFinal ? " · 请下车" : ""))
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setFullScreenIntent(fpi, true)        // 后台/锁屏也弹全屏窗
+                .setAutoCancel(true)
+                .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+                .setOngoing(false)
+                .build();
+        nm.notify(ALERT_ID, n);
+    }
+
+    private void vibrate() {
+        if (vibrator == null) return;
+        long[] pattern = {0, 400, 200, 400, 200, 700};
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1));
+            } else {
+                vibrator.vibrate(pattern, -1);
+            }
+        } catch (Exception e) { Log.e("TrackService", "vibrate", e); }
+    }
+
+    private void playRingtone() {
+        try {
+            Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+            if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            Ringtone r = RingtoneManager.getRingtone(this, uri);
+            if (r != null) {
+                r.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
+                r.play();
+            }
+        } catch (Exception e) { Log.e("TrackService", "ringtone", e); }
+    }
+
+    private void speak(String text) {
+        if (tts == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 21) {
+                tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "alert");
+            } else {
+                tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null);
+            }
+        } catch (Exception e) { Log.e("TrackService", "tts", e); }
+    }
+
+    private void initMedia() {
+        // 震动
+        if (Build.VERSION.SDK_INT >= 31) {
+            VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            if (vm != null) vibrator = vm.getDefaultVibrator();
+        } else {
+            vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        }
+        // 语音
+        try {
+            tts = new TextToSpeech(this, status -> {
+                if (status == android.speech.tts.TextToSpeech.SUCCESS && tts != null) {
+                    tts.setLanguage(java.util.Locale.CHINA);
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        tts.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build());
+                    }
+                }
+            });
+        } catch (Exception e) { Log.e("TrackService", "tts init", e); }
+    }
+
+    // ===================== 由 JS 桥调用 =====================
 
     public void resync(int idx) {
         if (idx < 0) idx = 0;
         if (idx > lastIndex) idx = lastIndex;
         displayIndex = idx;
-        eta.resyncTo(idx, System.currentTimeMillis());
+        if (phase == PHASE_RUNNING) eta.resyncTo(idx, System.currentTimeMillis());
         push();
     }
 
-    public void advanceManual() {
-        onHandover();
-    }
+    public void advanceManual() { onHandover(); }
 
     public void stopTracking() {
         running = false;
+        phase = PHASE_ARRIVED;
         handler.removeCallbacks(tick);
         if (tm != null) {
             try { tm.listen(cellListener, PhoneStateListener.LISTEN_NONE); } catch (Exception ignored) {}
         }
+        if (lm != null) {
+            try { lm.removeUpdates(gpsListener); } catch (Exception ignored) {}
+            try { if (Build.VERSION.SDK_INT >= 24) lm.unregisterGnssStatusCallback(gnssCallback); } catch (Exception ignored) {}
+        }
+        if (sm != null) {
+            try { sm.unregisterListener(sensorListener); } catch (Exception ignored) {}
+        }
+        if (tts != null) { try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {} }
         stopForeground(true);
     }
 
-    // ===== 回传 / 通知 =====
+    // ===================== 回传 / 通知 =====================
 
     private void push() {
-        updateNotification(currentName(), nextName());
         if (listener != null) listener.onProgress(displayIndex);
+    }
+
+    private void pushStatus() {
+        // 常驻通知同步阶段/当前站
+        updateTrackNotification();
+        if (statusListener == null) return;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("phase", phase == PHASE_WAITING ? "waiting" : (phase == PHASE_RUNNING ? "running" : "arrived"));
+            o.put("idx", displayIndex);
+            o.put("cur", currentName());
+            o.put("next", nextName());
+            o.put("gpsSats", gpsSats);
+            o.put("hasGps", hasGps);
+            o.put("hasGpsFix", hasGpsFix);
+            o.put("cell", lastServingCell == null ? "无" : lastServingCell);
+            o.put("cellAvail", cellAvailable);
+            o.put("moving", moving);
+            statusListener.onStatus(o.toString());
+        } catch (JSONException e) { Log.e("TrackService", "status json", e); }
     }
 
     private String currentName() {
         return displayIndex < stations.length ? stations[displayIndex] : "";
     }
-
     private String nextName() {
         return (displayIndex + 1) < stations.length ? stations[displayIndex + 1] : "终点";
     }
 
-    private Notification buildNotification(String cur, String next) {
-        createChannel();
+    private Notification buildTrackNotification() {
+        createChannels();
         Intent i = new Intent(this, MainActivity.class);
         PendingIntent pi = PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE);
-        return new NotificationCompat.Builder(this, CHANNEL)
-                .setContentTitle("地铁到站提醒运行中")
-                .setContentText("当前：" + cur + "   下一站：" + next)
+        String phaseTxt = phase == PHASE_WAITING ? "等待发车…" : (phase == PHASE_RUNNING ? "行程中" : "已到达");
+        return new NotificationCompat.Builder(this, CH_TRACK)
+                .setContentTitle("地铁提醒 · " + phaseTxt)
+                .setContentText("当前：" + currentName() + "   下一站：" + nextName())
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentIntent(pi)
                 .setOngoing(true)
@@ -293,18 +603,26 @@ public class TrackService extends Service {
                 .build();
     }
 
-    private void updateNotification(String cur, String next) {
+    private void updateTrackNotification() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm != null) nm.notify(NOTIF_ID, buildNotification(cur, next));
+        if (nm != null) nm.notify(NOTIF_ID, buildTrackNotification());
     }
 
-    private void createChannel() {
+    private void createChannels() {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null && nm.getNotificationChannel(CHANNEL) == null) {
-                NotificationChannel c = new NotificationChannel(
-                        CHANNEL, "行程跟踪", NotificationManager.IMPORTANCE_LOW);
+            if (nm == null) return;
+            if (nm.getNotificationChannel(CH_TRACK) == null) {
+                NotificationChannel c = new NotificationChannel(CH_TRACK, "行程跟踪", NotificationManager.IMPORTANCE_LOW);
                 nm.createNotificationChannel(c);
+            }
+            if (nm.getNotificationChannel(CH_ALERT) == null) {
+                NotificationChannel ca = new NotificationChannel(CH_ALERT, "到站提醒", NotificationManager.IMPORTANCE_HIGH);
+                ca.setBypassDnd(true);                       // 尽力穿透勿扰
+                ca.enableVibration(true);
+                ca.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                        new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+                nm.createNotificationChannel(ca);
             }
         }
     }

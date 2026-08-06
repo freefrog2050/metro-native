@@ -5,6 +5,8 @@
     <!-- 读基站小区需要定位权限（Android 10+ 用 getAllCellInfo 必须有 FINE_LOCATION） -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- 后台持续定位（真后台行程跟踪所需，Android 10+） -->
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <!-- 前台服务：保活后台 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -35,5 +37,14 @@
             android:name=".TrackService"
             android:exported="false"
             android:foregroundServiceType="location" />
+
+        <!-- 到站全屏提醒窗：锁屏/后台也能弹出 -->
+        <activity
+            android:name=".AlertActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AppCompat.Light.NoActionBar"
+            android:showOnLockScreen="true"
+            android:turnScreenOn="true"
+            android:launchMode="singleInstance" />
     </application>
 </manifest>

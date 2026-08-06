@@ -29,8 +29,20 @@ public class MetroBridge {
         activity.resync(idx);
     }
 
-    @JavascriptInterface
-    public void advanceManual() {
-        activity.advanceManual();
-    }
+  @JavascriptInterface
+  public void advanceManual() {
+    activity.advanceManual();
+  }
+
+  /** 到站/换乘/即将到达：交给原生弹窗+震动+铃声+语音 */
+  @JavascriptInterface
+  public void fireAlert(String stationName, int isFinal, String type) {
+    activity.fireAlert(stationName, isFinal, type);
+  }
+
+  /** 手动确认已发车（等待发车阶段的回退方案） */
+  @JavascriptInterface
+  public void forceDepart() {
+    activity.forceDepart();
+  }
 }

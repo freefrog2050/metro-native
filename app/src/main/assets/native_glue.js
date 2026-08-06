@@ -48,11 +48,14 @@
     MetroNative.startTrip(JSON.stringify({ stations: arr, durations: durs }));
   };
 
-  // ---- 原生回传：收到当前站索引，驱动提醒/校验 ----
+  // ---- 原生回传：收到当前站索引，驱动提醒 ----
+  // 提醒媒体（弹窗/震动/铃声/语音）一律交给原生 TrackService.fireAlert 处理，
+  // 这样即使 App 在后台/锁屏也能可靠触达。
   window.__nativeProgress = function (idx) {
     if (!state.nativeMode) return;
     state.tripIdx = idx;
     try { renderProgress(); } catch (e) {}
+    try { updateTripUI(); } catch (e) {}
 
     var alertPoints = (typeof getAlertPoints === 'function') ? getAlertPoints() : [];
     var allowPre = state.reminders.timing !== 'arrive';
@@ -61,11 +64,12 @@
       var ap = alertPoints[a];
       if (allowPre && !state.preFired.has(ap.stationName) && state.tripIdx === ap.preIdx) {
         state.preFired.add(ap.stationName);
-        queueAlert(ap.isFinal ? 'pre_final' : 'pre_transfer', ap.stationName, 2000, ap);
+        if (window.MetroNative) MetroNative.fireAlert(ap.stationName, ap.isFinal ? 1 : 0, ap.isFinal ? 'pre_final' : 'pre_transfer');
       }
       if (allowArrive && !state.arriveFired.has(ap.stationName) && state.tripIdx >= ap.arriveIdx) {
         state.arriveFired.add(ap.stationName);
-        queueAlert(ap.isFinal ? 'arrive' : 'transfer', ap.stationName, ap.isFinal ? 3000 : 2000, ap);
+        if (window.MetroNative) MetroNative.fireAlert(ap.stationName, ap.isFinal ? 1 : 0, ap.isFinal ? 'arrive' : 'transfer');
+        if (ap.isFinal) setTimeout(endTrip, 3500);
       }
     }
   };
@@ -90,5 +94,53 @@
       try { MetroNative.stopTrip(); } catch (e) {}
     }
     if (_origEnd) _origEnd();
+  };
+
+  // ---- 原生状态回传：相位/GPS卫星/基站/是否在动 ----
+  window.__nativeStatus = function (st) {
+    if (!st) return;
+    try {
+      var bar = document.getElementById('nativeStatus');
+      if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 'nativeStatus';
+        bar.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:9999;background:#222;color:#fff;' +
+          'font-size:12px;padding:6px 10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;';
+        (document.body || document.documentElement).appendChild(bar);
+      }
+      var phaseTxt = st.phase === 'waiting' ? '等待发车' : (st.phase === 'running' ? '行程中' : '已到达');
+      var gpsTxt = st.hasGps ? ('GPS卫星 ' + (st.gpsSats || 0)) : 'GPS无信号';
+      var cellTxt = st.cellAvail ? ('基站 ' + (st.cell || '无')) : '基站不可用';
+      var moveTxt = st.moving ? '● 移动中' : '○ 静止';
+      var html = '<span>状态：' + phaseTxt + '</span><span>' + gpsTxt + '</span><span>' + cellTxt + '</span><span>' + moveTxt + '</span>';
+      if (st.phase === 'waiting') {
+        html += '<span id="forceDepartBtn" style="color:#4fc3f7;text-decoration:underline;">确认已发车</span>';
+      }
+      bar.innerHTML = html;
+
+      // 等待发车：手动确认按钮（检测器失效时的回退）
+      if (st.phase === 'waiting') {
+        var btn = document.getElementById('forceDepartBtn');
+        if (btn && !btn._bound) {
+          btn._bound = true;
+          btn.onclick = function () {
+            if (window.MetroNative) MetroNative.forceDepart();
+            btn.textContent = '已发车…';
+          };
+        }
+      }
+
+      // 覆盖页面内“当前/下一站”状态行（替换 PWA 残留的“基站无信号”）
+      var ns = document.getElementById('nextStationLine');
+      if (ns && state.tripStations) {
+        var allSt = state.tripStations;
+        var di = st.idx | 0;
+        var nxt = (di + 1) < allSt.length ? allSt[di + 1] : '终点';
+        ns.innerHTML = '<div style="text-align:center;font-size:13px;color:#6b8e6d;">当前：' + (allSt[di] || '') +
+          ' ｜ 下一站：' + nxt + '</div>' +
+          '<div style="display:flex;justify-content:center;gap:10px;margin-top:4px;font-size:10px;color:#999;">' +
+          '<span>' + phaseTxt + '</span><span>' + gpsTxt + '</span><span>' + cellTxt + '</span><span>' + moveTxt + '</span></div>';
+      }
+    } catch (e) {}
   };
 })();

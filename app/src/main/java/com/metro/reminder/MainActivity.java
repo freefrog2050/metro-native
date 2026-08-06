@@ -21,7 +21,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Scanner;
 
-public class MainActivity extends AppCompatActivity implements TrackService.ProgressListener {
+public class MainActivity extends AppCompatActivity implements TrackService.ProgressListener, TrackService.StatusListener {
 
     private WebView webView;
     private TrackService service;
@@ -31,6 +31,7 @@ public class MainActivity extends AppCompatActivity implements TrackService.Prog
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((TrackService.LocalBinder) binder).getService();
             service.setProgressListener(MainActivity.this);
+            service.setStatusListener(MainActivity.this);
             bound = true;
         }
         @Override public void onServiceDisconnected(ComponentName name) {
@@ -84,6 +85,11 @@ public class MainActivity extends AppCompatActivity implements TrackService.Prog
                 ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             need.add(Manifest.permission.POST_NOTIFICATIONS);
         }
+        if (Build.VERSION.SDK_INT >= 29 &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                        != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.ACCESS_BACKGROUND_LOCATION);
+        }
         if (!need.isEmpty()) {
             ActivityCompat.requestPermissions(this, need.toArray(new String[0]), 100);
         }
@@ -117,11 +123,25 @@ public class MainActivity extends AppCompatActivity implements TrackService.Prog
         if (bound && service != null) service.advanceManual();
     }
 
+    void forceDepart() {
+        if (bound && service != null) service.forceDepart();
+    }
+
+    void fireAlert(String stationName, int isFinal, String type) {
+        if (bound && service != null) service.fireAlert(stationName, isFinal, type);
+    }
+
     // ===== 由 TrackService 回传 =====
 
     @Override
     public void onProgress(int idx) {
         final String js = "window.__nativeProgress && window.__nativeProgress(" + idx + ")";
+        runOnUiThread(() -> webView.evaluateJavascript(js, null));
+    }
+
+    @Override
+    public void onStatus(String json) {
+        final String js = "window.__nativeStatus && window.__nativeStatus(" + json + ")";
         runOnUiThread(() -> webView.evaluateJavascript(js, null));
     }
 
