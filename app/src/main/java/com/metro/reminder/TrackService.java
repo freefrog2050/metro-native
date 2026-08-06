@@ -195,8 +195,11 @@ public class TrackService extends Service {
                 android.telephony.CellIdentityGsm id = ((CellInfoGsm) ci).getCellIdentity();
                 return "G-" + id.getLac() + "-" + id.getCid();
             } else if (ci instanceof CellInfoNr) {
-                android.telephony.CellIdentityNr id = ((CellInfoNr) ci).getCellIdentity();
-                return "N-" + id.getNci();
+                android.telephony.CellIdentity id = ((CellInfoNr) ci).getCellIdentity();
+                if (id instanceof android.telephony.CellIdentityNr) {
+                    return "N-" + ((android.telephony.CellIdentityNr) id).getNci();
+                }
+                return "N-" + id.hashCode();
             }
         } catch (Exception ignored) {}
         return "X-" + ci.getCellConnectionStatus();
