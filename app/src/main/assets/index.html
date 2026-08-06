@@ -1,0 +1,1935 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>地铁到站提醒</title>
+<meta name="theme-color" content="#07C160">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="地铁提醒">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+body {
+  font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;
+  background:#e8edf3; min-height:100vh;
+  display:flex; flex-direction:column; align-items:center;
+  padding:20px 15px 50px;
+}
+.phone {
+  width:375px; height:700px;
+  border-radius:44px; border:10px solid #1a1a1a;
+  background:#f5f6fa; overflow:hidden;
+  box-shadow:0 20px 60px rgba(0,0,0,0.18); position:relative;
+}
+.phone-notch { width:150px; height:26px; background:#1a1a1a; border-radius:0 0 18px 18px; position:absolute; top:0; left:50%; transform:translateX(-50%); z-index:20; }
+.phone-status { height:42px; display:flex; align-items:center; justify-content:space-between; padding:0 22px; font-size:13px; font-weight:600; color:#1a1a2e; background:#f5f6fa; }
+.phone-body { height:calc(100% - 42px); display:flex; flex-direction:column; overflow:hidden; padding:0 0 16px; }
+.phone-body::-webkit-scrollbar { display:none; }
+
+/* 真机全屏 App 模式：窄屏（手机）铺满屏幕，去掉模型外框 */
+@media (max-width: 480px) {
+  body { padding:0; background:#f5f6fa; min-height:100vh; }
+  .phone {
+    width:100vw; min-height:100vh; height:100vh;
+    border:none; border-radius:0; box-shadow:none;
+    display:flex; flex-direction:column;
+  }
+  .phone-notch { display:none; }
+  .phone-body {
+    height:auto; flex:1; min-height:0;
+    padding-bottom:env(safe-area-inset-bottom, 0);
+  }
+}
+
+.header { padding:8px 18px 14px; text-align:center; }
+.header h1 { font-size:20px; color:#1a1a2e; margin-bottom:8px; }
+.city-bar {
+  display:inline-flex; align-items:center; gap:8px;
+  padding:8px 14px; background:#fff; border-radius:20px;
+  font-size:13px; color:#07C160; font-weight:600;
+  box-shadow:0 1px 6px rgba(0,0,0,0.05);
+  cursor:pointer; border:1px solid #e8f5e9;
+}
+.city-bar .dot { width:6px; height:6px; background:#07C160; border-radius:50%; animation:pulse 1.5s infinite; }
+@keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.4;transform:scale(1.6)} }
+
+.section-card { margin:0 14px 10px; background:#fff; border-radius:16px; box-shadow:0 1px 6px rgba(0,0,0,0.04); overflow:hidden; }
+.select-row {
+  display:flex; align-items:center; justify-content:space-between;
+  padding:13px 16px; border-bottom:1px solid #f0f0f0;
+  cursor:pointer; transition:background 0.12s;
+}
+.select-row:active { background:#f9f9f9; }
+.select-row:last-child { border-bottom:none; }
+.select-row.disabled { opacity:0.4; pointer-events:none; }
+.select-row .row-left { display:flex; align-items:center; gap:10px; }
+.select-row .row-icon { font-size:18px; }
+.select-row .row-label { font-size:14px; color:#666; width:56px; flex-shrink:0; }
+.select-row .row-value { font-size:14px; color:#1a1a2e; font-weight:500; max-width:140px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; text-align:right; padding:0 4px; }
+.select-row .row-arrow { color:#c8c9cc; font-size:16px; flex-shrink:0; }
+.select-row .placeholder { color:#c8c9cc; font-weight:400; }
+.select-row .row-clear {
+  color:#bbb; font-size:13px; margin-left:4px; padding:2px 6px; flex-shrink:0;
+  border-radius:50%; background:#f1f1f1;
+}
+.select-row .row-clear:active { background:#e3e3e3; }
+.select-row.static { cursor:default; }
+.select-row.static:active { background:transparent; }
+.select-row .row-select {
+  font-size:14px; color:#1a1a2e; font-weight:500;
+  border:none; background:transparent; text-align:right;
+  max-width:190px; outline:none; -webkit-appearance:none; appearance:none;
+  padding:2px 4px; flex:1; cursor:pointer;
+}
+.sheet-search { padding:10px 16px 4px; }
+.sheet-search input {
+  width:100%; box-sizing:border-box; padding:9px 12px;
+  border:1px solid #e0e0e0; border-radius:10px; font-size:14px; outline:none;
+}
+.sheet-search input:focus { border-color:#07C160; }
+
+/* 换乘路径预览 */
+.path-preview {
+  display:none; margin:0 14px 10px;
+  background:linear-gradient(135deg,#e8f5e9,#f0faf3);
+  border-radius:14px; padding:14px 16px;
+  border:1px solid #d4edda;
+}
+.path-preview.show { display:block; }
+.path-label { font-size:12px; color:#6b8e6d; margin-bottom:8px; }
+.path-segments { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.path-seg {
+  background:#fff; border-radius:10px; padding:6px 12px;
+  font-size:12px; font-weight:600; white-space:nowrap;
+  box-shadow:0 1px 3px rgba(0,0,0,0.05);
+}
+.path-seg .ps-line { font-size:10px; color:#999; }
+.path-arrow { color:#07C160; font-size:14px; font-weight:700; }
+.path-transfer-badge {
+  background:#fff3e0; color:#e65100; border:1px solid #ffcc80;
+  border-radius:10px; padding:3px 8px; font-size:11px; font-weight:600;
+}
+
+/* 完整线路车站列表 */
+.route-stations { padding:4px 2px 2px; max-height:260px; overflow-y:auto; }
+.rs-head { font-size:12px; color:#6b8e6d; margin-bottom:8px; }
+.rs-list { position:relative; }
+.rs-spine { position:absolute; left:7px; top:9px; bottom:9px; width:2px; background:#e4e9ef; }
+.rs-item { display:flex; align-items:center; gap:14px; padding:5px 4px; position:relative; }
+.rs-item.transfer { cursor:pointer; border-radius:8px; margin:0 -4px; padding:5px 8px; }
+.rs-item.transfer:active { background:#eef7f1; }
+.rs-rail { width:14px; display:flex; align-items:center; justify-content:center; flex-shrink:0; z-index:1; }
+.rs-dot { width:11px; height:11px; border-radius:50%; background:#d4d9e0; flex-shrink:0; }
+.rs-item.transfer .rs-dot { box-shadow:0 0 0 3px rgba(7,193,96,0.13); }
+.rs-body { flex:1; min-width:0; }
+.rs-name { font-size:13px; color:#c5cad2; line-height:1.5; }            /* 普通站：暗色 */
+.rs-item.transfer .rs-name { color:#1a1a2e; font-weight:600; }          /* 换乘站：亮色 */
+.rs-item.start .rs-name, .rs-item.end .rs-name { color:#1a1a2e; font-weight:600; }
+.rs-tag { font-size:11px; margin-top:1px; }
+.rs-item.transfer .rs-tag { color:#07C160; }
+.rs-item.start .rs-tag { color:#07C160; }
+.rs-item.end .rs-tag { color:#ee0a24; }
+
+/* 常用路线 */
+.history-section { margin:10px 14px; }
+.history-title {
+  font-size:12px; color:#999; margin-bottom:6px; padding-left:2px;
+  display:flex; align-items:center; gap:4px;
+}
+.history-item {
+  display:flex; align-items:center; justify-content:space-between;
+  background:#fff; border-radius:12px; padding:11px 14px; margin-bottom:6px;
+  box-shadow:0 1px 4px rgba(0,0,0,0.03);
+  cursor:pointer; transition:all 0.12s;
+}
+.history-item:active { background:#f5f5f5; }
+.history-item .h-left { display:flex; align-items:center; gap:8px; flex:1; min-width:0; }
+.history-item .h-route { font-size:14px; font-weight:600; color:#1a1a2e; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.history-item .h-meta { font-size:10px; color:#999; white-space:nowrap; }
+.history-item .h-transfer-badge { font-size:9px; color:#e65100; background:#fff3e0; padding:1px 5px; border-radius:6px; }
+.history-item .h-lock {
+  width:32px; height:32px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+  flex-shrink:0; cursor:pointer; margin-left:8px; transition:all 0.15s;
+  background:#fff0e6; border:1.5px dashed #ff9800;
+}
+.history-item .h-lock.locked { background:#e8f5e9; border:1.5px solid #07C160; }
+.history-item .h-lock:active { transform:scale(0.9); }
+.history-item .h-lock svg { width:16px; height:16px; }
+.history-item .h-lock:not(.locked) svg { color:#ff9800; }
+.history-item .h-lock.locked svg { color:#07C160; }
+/* 返程按钮：锁定不影响点击 */
+.history-item .h-return {
+  flex-shrink:0; cursor:pointer; margin-left:8px; transition:all 0.15s;
+  background:#e8f0fe; border:1.5px solid #4285f4; color:#4285f4;
+  border-radius:16px; padding:5px 9px; font-size:11px; font-weight:700;
+  display:flex; align-items:center; gap:3px; line-height:1;
+}
+.history-item .h-return:active { transform:scale(0.93); background:#d6e4fd; }
+.history-item .h-return svg { width:13px; height:13px; }
+.history-item .h-return span { white-space:nowrap; }
+.history-empty { text-align:center; padding:16px; font-size:13px; color:#c8c9cc; background:#fff; border-radius:12px; box-shadow:0 1px 4px rgba(0,0,0,0.03); }
+
+/* 广告位 - 自适应填满剩余空间 */
+.content { flex:1 1 auto; overflow-y:auto; min-height:0; }
+.ad-section { margin:10px 14px 14px; display:flex; flex-direction:column; flex:0 0 auto; min-height:96px; }
+.ad-card {
+  background:#fafafa; border-radius:10px; border:1px solid #f0f0f0;
+  overflow:hidden; flex:1; display:flex; flex-direction:column; transition:all 0.3s;
+}
+.ad-item {
+  display:flex; align-items:center; gap:8px;
+  padding:10px 12px; cursor:pointer; border-bottom:1px solid #f5f5f5;
+  transition:background 0.12s;
+}
+.ad-item:last-child { border-bottom:none; }
+.ad-item:active { background:#f5f5f5; }
+.ad-badge {
+  font-size:9px; background:#e8e8e8; color:#999;
+  padding:2px 6px; border-radius:6px; flex-shrink:0; font-weight:500;
+}
+.ad-text {
+  font-size:11px; color:#888; line-height:1.4; flex:1;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.ad-text.hot { color:#666; font-weight:500; }
+.ad-hot-tag { font-size:9px; color:#07C160; background:#e8f5e9; padding:1px 5px; border-radius:6px; flex-shrink:0; }
+.ad-link-icon { color:#d0d0d0; font-size:12px; flex-shrink:0; }
+.ad-section-title { font-size:11px; color:#d0d0d0; margin-bottom:4px; padding-left:2px; }
+
+.btn {
+  display:block; width:calc(100% - 28px); margin:0 14px 12px; padding:15px;
+  border:none; border-radius:24px; font-size:16px; font-weight:700; cursor:pointer;
+  text-align:center; transition:transform 0.15s,opacity 0.15s;
+}
+.btn:active { transform:scale(0.97); }
+.btn-go { background:linear-gradient(135deg,#07C160,#06AD56); color:#fff; box-shadow:0 6px 20px rgba(7,193,96,0.28); }
+.btn:disabled { opacity:0.4; cursor:not-allowed; box-shadow:none; }
+
+.trip-status-bar {
+  margin:0 14px 12px; background:linear-gradient(135deg,#e8f5e9,#f0faf3);
+  border-radius:14px; padding:14px 16px; display:none; border:1px solid #d4edda;
+}
+.trip-status-bar.show { display:block; }
+.trip-status-bar .countdown { text-align:center; font-size:34px; font-weight:800; color:#07C160; }
+.trip-status-bar .next-station { text-align:center; font-size:13px; color:#6b8e6d; margin-bottom:6px; }
+.trip-seg-indicator { text-align:center; font-size:10px; color:#999; margin-bottom:8px; }
+.trip-station-dots { display:flex; align-items:center; justify-content:center; gap:4px; margin-top:6px; flex-wrap:wrap; padding:0 4px; }
+.tr-dot { width:6px; height:6px; border-radius:50%; background:#dcdee0; flex-shrink:0; transition:all 0.3s; }
+.tr-dot.done { background:#07C160; }
+.tr-dot.curr { width:10px; height:10px; background:#1989fa; box-shadow:0 0 0 3px rgba(25,137,250,0.15); }
+.tr-dot.rem { width:8px; height:8px; background:#ff9800; }
+.tr-dot.dst { width:8px; height:8px; background:#ee0a24; }
+.tr-dot.transfer { width:8px; height:8px; background:#e65100; border:1px solid #ffcc80; }
+.tr-line { height:2px; flex:1; min-width:6px; background:#dcdee0; border-radius:1px; }
+.tr-line.done { background:#07C160; }
+.tr-labels { display:flex; justify-content:space-between; margin-top:3px; font-size:8px; color:#999; }
+.tr-labels span { text-align:center; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tr-labels span.hl { color:#07C160; font-weight:600; }
+
+/* sheet弹窗 */
+.sheet-mask { position:absolute; inset:0; background:rgba(0,0,0,0.45); z-index:50; display:none; align-items:flex-end; }
+.sheet-mask.show { display:flex; }
+.sheet { background:#fff; border-radius:18px 18px 0 0; width:100%; max-height:65%; display:flex; flex-direction:column; animation:slideUp 0.25s; }
+@keyframes slideUp { from{transform:translateY(100%)} to{transform:translateY(0)} }
+.sheet-head { padding:16px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #eee; }
+.sheet-head h4 { font-size:15px; }
+.sheet-head span { font-size:20px; color:#999; cursor:pointer; }
+.sheet-tabs { display:flex; padding:6px 12px; gap:6px; border-bottom:1px solid #f0f0f0; overflow-x:auto; }
+.sheet-tab { padding:6px 12px; border-radius:14px; font-size:12px; background:#f5f5f5; color:#666; white-space:nowrap; flex-shrink:0; cursor:pointer; }
+.sheet-tab.active { background:#07C160; color:#fff; }
+.sheet-list { overflow-y:auto; padding:6px 0; }
+.sheet-item { padding:13px 20px; font-size:14px; color:#333; cursor:pointer; display:flex; align-items:center; gap:10px; transition:background 0.12s; }
+.sheet-item:active { background:#f5f5f5; }
+.sheet-item.selected { color:#07C160; font-weight:600; }
+.sheet-item .badge { width:22px; height:22px; border-radius:50%; font-size:10px; display:flex; align-items:center; justify-content:center; flex-shrink:0; color:#fff; font-weight:700; }
+.sheet-check-item { padding:14px 20px; font-size:14px; color:#333; cursor:pointer; display:flex; align-items:center; justify-content:space-between; transition:background 0.12s; border-bottom:1px solid #f5f5f5; }
+.sheet-check-item:active { background:#f9f9f9; }
+.sheet-check-item .check-box { width:20px; height:20px; border-radius:50%; border:2px solid #dcdee0; display:flex; align-items:center; justify-content:center; font-size:12px; flex-shrink:0; }
+.sheet-check-item.checked .check-box { border-color:#07C160; background:#07C160; color:#fff; }
+
+/* 提醒弹窗 */
+.alert-overlay { position:absolute; inset:0; background:rgba(0,0,0,0.6); z-index:100; display:none; align-items:center; justify-content:center; }
+.alert-overlay.show { display:flex; }
+.alert-card { background:#fff; border-radius:22px; width:280px; padding:28px 24px; text-align:center; animation:bounceIn 0.4s; }
+@keyframes bounceIn { 0%{transform:scale(0.8);opacity:0} 60%{transform:scale(1.04)} 100%{transform:scale(1);opacity:1} }
+.alert-icon { font-size:48px; margin-bottom:10px; }
+.alert-card h3 { font-size:19px; margin-bottom:6px; }
+.alert-station { font-size:26px; font-weight:800; color:#07C160; margin-bottom:4px; }
+.alert-sub { font-size:13px; color:#999; margin-bottom:14px; }
+.alert-vib { display:inline-flex; align-items:center; gap:5px; background:#f5f5f5; border-radius:16px; padding:6px 14px; font-size:12px; color:#999; margin-bottom:16px; }
+.alert-vib .vib { animation:shake 0.4s infinite; }
+@keyframes shake { 0%,100%{transform:rotate(0)} 25%{transform:rotate(-10deg)} 75%{transform:rotate(10deg)} }
+.alert-dismiss { font-size:11px; color:#c8c9cc; margin-top:8px; }
+.verify-btn { flex:1; border:none; border-radius:12px; padding:12px 0; font-size:14px; font-weight:700; cursor:pointer; transition:transform 0.1s; }
+.verify-btn:active { transform:scale(0.97); }
+.verify-ok { background:#07C160; color:#fff; }
+.verify-no { background:#fff0e6; color:#e65100; border:1.5px solid #ffcc80; }
+.manual-next { display:block; width:100%; margin-top:10px; border:none; border-radius:12px; padding:11px 0; background:#1989fa; color:#fff; font-size:14px; font-weight:700; cursor:pointer; }
+.manual-next:active { transform:scale(0.98); }
+.install-fab { position:absolute; right:14px; bottom:104px; z-index:60; background:#07C160; color:#fff; border:none; border-radius:20px; padding:9px 15px; font-size:13px; font-weight:600; box-shadow:0 4px 16px rgba(7,193,96,0.45); cursor:pointer; }
+.install-fab:active { transform:scale(0.96); }
+
+/* Toast */
+.toast { position:absolute; bottom:30px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,0.8); color:#fff; padding:10px 18px; border-radius:20px; font-size:12px; z-index:200; opacity:0; transition:opacity 0.3s; pointer-events:none; white-space:nowrap; max-width:90%; text-align:center; }
+.toast.show { opacity:1; }
+</style>
+</head>
+<body>
+
+<div class="phone" id="phone">
+  <div class="phone-notch"></div>
+  <div class="phone-status"><span id="clock">18:30</span><span>📶📡🔋</span></div>
+    <div class="phone-body" id="phoneBody">
+
+    <div class="content" id="contentArea">
+    <div class="header">
+      <h1>🚇 地铁到站提醒</h1>
+      <div class="city-bar" id="cityBar" onclick="openSheet('city')">
+        <span id="cityDisplay">📍 北京</span>
+        <span style="color:#999;font-weight:400;">▾</span>
+      </div>
+    </div>
+
+    <div class="section-card" id="selectCard">
+      <!-- 上车站区域 -->
+      <div class="select-row" onclick="openSheet('line','start')">
+        <div class="row-left"><span class="row-icon">🟢</span><span class="row-label">上车站</span></div>
+        <span class="row-value placeholder" id="startDisplay">选线 → 选站</span><span class="row-arrow">›</span>
+      </div>
+      <!-- 目的站区域 -->
+      <div class="select-row" onclick="openSheet('line','end')">
+        <div class="row-left"><span class="row-icon">🔴</span><span class="row-label">目的站</span></div>
+        <span class="row-value placeholder" id="endDisplay">选线 → 选站</span><span class="row-arrow">›</span>
+      </div>
+      <!-- 提醒方式 -->
+      <div class="select-row" onclick="openSheet('reminder')">
+        <div class="row-left"><span class="row-icon">🔔</span><span class="row-label">提醒方式</span></div>
+        <span class="row-value" id="reminderDisplay">弹窗提醒 + 震动铃声</span><span class="row-arrow">›</span>
+      </div>
+    </div>
+
+    <!-- 完整线路车站列表 -->
+    <div class="path-preview" id="pathPreview">
+      <div class="path-label" id="routeHead">🚇 完整线路</div>
+      <div class="route-stations" id="routeStations"></div>
+    </div>
+
+    <button class="btn btn-go" id="btnGo" onclick="startTrip()" disabled>▶ 开始行程</button>
+
+    <!-- 行程进行中 -->
+    <div class="trip-status-bar" id="tripStatus">
+      <div class="trip-seg-indicator" id="tripSegName">1号线 西单 → 国贸</div>
+      <div class="next-station" id="nextStationLine"></div>
+      <div class="trip-station-dots" id="stationDots"></div>
+      <div class="tr-labels" id="stationLabels"></div>
+      <button class="manual-next" id="manualNext" onclick="advanceStation(true)" style="display:none;">已过一站 ▶</button>
+    </div>
+
+    <!-- 通勤常用路线 -->
+    <div class="history-section" id="historySection">
+      <div class="history-title">📌 通勤常用路线</div>
+      <div id="historyList"></div>
+    </div>
+    </div>
+
+    <!-- 广告位 -->
+    <div class="ad-section" id="adSection">
+      <div class="ad-section-title">· 为您推荐 ·</div>
+      <div class="ad-card" id="adList"></div>
+    </div>
+
+    <!-- Sheet遮罩 -->
+    <div class="sheet-mask" id="sheetCenter">
+      <div class="sheet">
+        <div class="sheet-head"><h4 id="sheetTitle">选择</h4><span onclick="closeSheet()">✕</span></div>
+        <div class="sheet-tabs" id="sheetTabs" style="display:none;"></div>
+        <div class="sheet-list" id="sheetList"></div>
+      </div>
+    </div>
+
+    <!-- 提醒弹窗 -->
+    <div class="alert-overlay" id="alertOverlay">
+      <div class="alert-card">
+        <div class="alert-icon" id="alertIcon">🔔</div>
+        <h3 id="alertTitle">下一站</h3>
+        <div class="alert-station" id="alertStation">XX站</div>
+        <p class="alert-sub" id="alertSub">请准备下车</p>
+        <div class="alert-vib"><span class="vib">📳</span> 手机震动中</div>
+        <div class="alert-dismiss" id="alertDismiss">2秒后自动关闭</div>
+      </div>
+    </div>
+
+    <!-- 前一站手动校验弹窗 -->
+    <div class="alert-overlay" id="verifyOverlay">
+      <div class="alert-card">
+        <div class="alert-icon">🔍</div>
+        <h3>即将到达</h3>
+        <div class="alert-station" id="verifyStation">XX站</div>
+        <p class="alert-sub" id="verifySub">请确认下一站是否正确</p>
+        <div style="display:flex; gap:10px; margin-top:10px;">
+          <button class="verify-btn verify-ok" onclick="verifyCorrect()">✓ 正确</button>
+          <button class="verify-btn verify-no" onclick="verifyWrong()">✗ 站点不对</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast -->
+    <div class="toast" id="toast"></div>
+  </div>
+  <button class="install-fab" id="installBtn" onclick="installApp()">📲 装到手机</button>
+</div>
+
+<div style="margin-top:24px;background:#fff;border-radius:14px;padding:18px 22px;width:375px;box-shadow:0 6px 30px rgba(0,0,0,0.08);">
+  <p style="font-size:14px;color:#666;line-height:1.7;">
+    <strong>📋 Demo体验提示</strong><br>
+    · 选好上车站和目的站后，下方自动显示完整线路，换乘站高亮（亮色）<br>
+    · 点击亮色换乘站可下拉改选其他换乘站点<br>
+    · 提醒固定为「前一站 + 到站」两档<br>
+    · 目的站提醒：提前1站弹"即将到达"+到站弹"已到站"结束行程<br>
+    · 行程结束后路线自动保存，最多4条，锁定后永久保留<br>
+    · 广告位自动填满剩余屏幕空间<br>
+    · Demo每站2秒模拟，提前1站弹窗2秒 / 到站弹窗3秒后自动结束
+  </p>
+</div>
+
+<script>
+// ====================================================================
+// 城市简称映射
+// ====================================================================
+const cityNames = {beijing:'北京',shanghai:'上海',guangzhou:'广州',shenzhen:'深圳',chengdu:'成都',hangzhou:'杭州',wuhan:'武汉',nanjing:'南京',xian:'西安',chongqing:'重庆'};
+
+// ====================================================================
+// 地铁线路数据（完整版）
+// ====================================================================
+const metro = {
+  cities:[
+    {id:'beijing',name:'北京'},{id:'shanghai',name:'上海'},{id:'guangzhou',name:'广州'},
+    {id:'shenzhen',name:'深圳'},{id:'chengdu',name:'成都'},{id:'hangzhou',name:'杭州'},
+    {id:'wuhan',name:'武汉'},{id:'nanjing',name:'南京'},{id:'xian',name:'西安'},{id:'chongqing',name:'重庆'},
+  ],
+  lines: {}
+};
+
+// ======================== 北京 ========================
+metro.lines.beijing = [
+  {id:'1',name:'1号线(八通线)',color:'#C23A30',s:['苹果园','古城','八角游乐园','八宝山','玉泉路','五棵松','万寿路','公主坟','军事博物馆','木樨地','南礼士路','复兴门','西单','天安门西','天安门东','王府井','东单','建国门','永安里','国贸','大望路','四惠','四惠东','高碑店','传媒大学','双桥','管庄','八里桥','通州北苑','果园','九棵树','梨园','临河里','土桥','花庄','环球度假区']},
+  {id:'2',name:'2号线',color:'#003F87',loop:true,s:['西直门','车公庄','阜成门','复兴门','长椿街','宣武门','和平门','前门','崇文门','北京站','建国门','朝阳门','东四十条','东直门','雍和宫','安定门','鼓楼大街','积水潭','西直门']},
+  {id:'4',name:'4号线(大兴线)',color:'#008E9C',s:['安河桥北','北宫门','西苑','圆明园','北京大学东门','中关村','海淀黄庄','人民大学','魏公村','国家图书馆','动物园','西直门','新街口','平安里','西四','灵境胡同','西单','宣武门','菜市口','陶然亭','北京南站','马家堡','角门西','公益西桥','新宫','西红门','高米店北','高米店南','枣园','清源路','黄村西大街','黄村火车站','义和庄','生物医药基地','天宫院']},
+  {id:'5',name:'5号线',color:'#AF1E2D',s:['天通苑北','天通苑','天通苑南','立水桥','立水桥南','北苑路北','大屯路东','惠新西街北口','惠新西街南口','和平西桥','和平里北街','雍和宫','北新桥','张自忠路','东四','灯市口','东单','崇文门','磁器口','天坛东门','蒲黄榆','刘家窑','宋家庄']},
+  {id:'6',name:'6号线',color:'#D19704',s:['金安桥','杨庄','西黄村','廖公庄','田村','海淀五路居','慈寿寺','花园桥','白石桥南','车公庄西','车公庄','平安里','北海北','南锣鼓巷','东四','朝阳门','东大桥','呼家楼','金台路','十里堡','青年路','褡裢坡','黄渠','常营','草房','物资学院路','通州北关','北运河西','郝家府','潞城']},
+  {id:'7',name:'7号线',color:'#FF9A00',s:['北京西站','湾子','达官营','广安门内','菜市口','虎坊桥','珠市口','桥湾','磁器口','广渠门内','广渠门外','双井','九龙山','大郊亭','百子湾','化工','南楼梓庄','欢乐谷','垡头','双合','焦化厂','黄厂','郎辛庄','黑庄户','万盛西','万盛东','群芳','高楼金','花庄','环球度假区']},
+  {id:'8',name:'8号线',color:'#009B63',s:['朱辛庄','育知路','平西府','回龙观东大街','霍营','育新','西小口','永泰庄','林萃桥','森林公园南门','奥林匹克公园','奥体中心','北土城','安华桥','安德里北街','鼓楼大街','什刹海','南锣鼓巷','中国美术馆','金鱼胡同','王府井','前门','珠市口','天桥','永定门外','木樨园','海户屯','大红门南','和义','东高地','火箭万源','五福堂','德茂','瀛海']},
+  {id:'9',name:'9号线',color:'#97D700',s:['国家图书馆','白石桥南','白堆子','军事博物馆','北京西站','六里桥东','六里桥','七里庄','丰台东大街','丰台南路','科怡路','丰台科技园','郭公庄']},
+  {id:'10',name:'10号线',color:'#008E9C',loop:true,s:['巴沟','苏州街','海淀黄庄','知春里','知春路','西土城','牡丹园','健德门','北土城','安贞门','惠新西街南口','芍药居','太阳宫','三元桥','亮马桥','农业展览馆','团结湖','呼家楼','金台夕照','国贸','双井','劲松','潘家园','十里河','分钟寺','成寿寺','宋家庄','石榴庄','大红门','角门东','角门西','草桥','纪家庙','首经贸','丰台站','泥洼','西局','六里桥','莲花桥','公主坟','西钓鱼台','慈寿寺','车道沟','长春桥','火器营','巴沟']},
+  {id:'13',name:'13号线',color:'#F3D03E',s:['西直门','大钟寺','知春路','五道口','上地','清河站','西二旗','龙泽','回龙观','霍营','立水桥','北苑','望京西','芍药居','光熙门','柳芳','东直门']},
+  {id:'14',name:'14号线',color:'#CA9A8E',s:['张郭庄','园博园','大瓦窑','郭庄子','大井','七里庄','西局','东管头','丽泽商务区','菜户营','西铁营','景风门','北京南站','永定门外','景泰','蒲黄榆','方庄','十里河','北工大西门','平乐园','九龙山','大望路','金台路','朝阳公园','枣营','东风北桥','将台','望京南','阜通','望京','东湖渠','来广营','善各庄']},
+  {id:'15',name:'15号线',color:'#62328F',s:['清华东路西口','六道口','北沙滩','奥林匹克公园','安立路','大屯路东','关庄','望京西','望京','望京东','崔各庄','马泉营','孙河','国展','花梨坎','后沙峪','南法信','石门','顺义','俸伯']},
+  {id:'16',name:'16号线',color:'#6FCB70',s:['北安河','温阳路','稻香湖路','屯佃','永丰','永丰南','西北旺','马连洼','农大南路','西苑','万泉河桥','苏州街','万寿寺','国家图书馆','甘家口','玉渊潭东门','木樨地','达官营','红莲南路','丽泽商务区','东管头南','丰台站','丰台南路','富丰桥','看丹','榆树庄','宛平城']},
+  {id:'19',name:'19号线',color:'#8B5B9E',s:['牡丹园','北太平庄','积水潭','平安里','太平桥','牛街','景风门','草桥','新发地','新宫','新宫南','西红门东','新媒体基地','海子角']},
+  {id:'yt',name:'亦庄线',color:'#D1960E',s:['宋家庄','肖村','小红门','旧宫','亦庄桥','亦庄文化园','万源街','荣京东街','荣昌东街','同济南路','经海路','次渠南','次渠','亦庄火车站']},
+  {id:'cp',name:'昌平线',color:'#D1960E',s:['昌平西山口','昌平','北邵洼','南邵','沙河高教园','沙河','巩华城','朱辛庄','生命科学园','西二旗','清河站','蓟门桥','北太平庄','二里沟','国家图书馆']},
+  {id:'fs',name:'房山线',color:'#D1960E',s:['东管头南','丽泽商务区','东管头','首经贸','花乡东桥','白盆窑','郭公庄','大葆台','稻田','长阳','篱笆房','广阳城','良乡大学城','良乡南关','苏庄','阎村东']},
+  {id:'yf',name:'燕房线',color:'#D1960E',s:['阎村东','紫草坞','阎村','星城','大石河东','马各庄','饶乐府','房山城关','燕山']},
+  {id:'airport',name:'首都机场线',color:'#C23A30',s:['东直门','三元桥','2号航站楼','3号航站楼']},
+  {id:'dx',name:'大兴机场线',color:'#C23A30',s:['草桥','大兴新城','大兴机场']},
+  {id:'s1',name:'S1线',color:'#D1960E',s:['苹果园','金安桥','四道桥','桥户营','上岸','栗园庄','小园','石厂']},
+  {id:'11',name:'11号线',color:'#D1960E',s:['模式口','金安桥','北辛安','新首钢']},
+  {id:'17',name:'17号线',color:'#D1960E',s:['未来科学城北','未来科学城','天通苑东','清河营','红军营','太阳宫','西坝河','左家庄','工人体育场','东大桥','永安里','广渠门外','潘家园西','十里河','周家庄','十八里店','北神树','次渠北','次渠','嘉会湖']},
+];
+
+// ======================== 上海 ========================
+metro.lines.shanghai = [
+  {id:'1',name:'1号线',color:'#E4002B',s:['莘庄','外环路','莲花路','锦江乐园','上海南站','漕宝路','上海体育馆','徐家汇','衡山路','常熟路','陕西南路','黄陂南路','人民广场','新闸路','汉中路','上海火车站','中山北路','延长路','上海马戏城','汶水路','彭浦新村','共康路','通河新村','呼兰路','共富新村','宝安公路','友谊西路','富锦路']},
+  {id:'2',name:'2号线',color:'#97D700',s:['徐泾东','虹桥火车站','虹桥2号航站楼','淞虹路','北新泾','威宁路','娄山关路','中山公园','江苏路','静安寺','南京西路','人民广场','南京东路','陆家嘴','东昌路','世纪大道','上海科技馆','世纪公园','龙阳路','张江高科','金科路','广兰路','唐镇','创新中路','华夏东路','川沙','凌空路','远东大道','海天三路','浦东国际机场']},
+  {id:'3',name:'3号线',color:'#FCD600',s:['上海南站','石龙路','龙漕路','漕溪路','宜山路','虹桥路','延安西路','中山公园','金沙江路','曹杨路','镇坪路','中潭路','上海火车站','宝山路','东宝兴路','虹口足球场','赤峰路','大柏树','江湾镇','殷高西路','长江南路','淞发路','张华浜','淞滨路','水产路','宝杨路','友谊路','铁力路','江杨北路']},
+  {id:'4',name:'4号线(环线)',color:'#592880',loop:true,s:['宜山路','虹桥路','延安西路','中山公园','金沙江路','曹杨路','镇坪路','中潭路','上海火车站','宝山路','海伦路','临平路','大连路','杨树浦路','浦东大道','世纪大道','浦电路','蓝村路','塘桥','南浦大桥','西藏南路','鲁班路','大木桥路','东安路','上海体育场','上海体育馆','宜山路']},
+  {id:'7',name:'7号线',color:'#F08300',s:['美兰湖','罗南新村','潘广路','刘行','顾村公园','祁华路','上海大学','南陈路','上大路','大场镇','行知路','大华三路','新村路','岚皋路','镇坪路','长寿路','昌平路','静安寺','常熟路','肇嘉浜路','东安路','龙华中路','后滩','长青路','耀华路','云台路','高科西路','杨高南路','锦绣路','芳华路','龙阳路','花木路']},
+  {id:'8',name:'8号线',color:'#009DD9',s:['市光路','嫩江路','翔殷路','黄兴公园','延吉中路','黄兴路','江浦路','鞍山新村','四平路','曲阜路','中兴路','西藏北路','人民广场','大世界','老西门','陆家浜路','西藏南路','中华艺术宫','耀华路','成山路','杨思','东方体育中心','凌兆新村','芦恒路','浦江镇','江月路','联航路','沈杜公路']},
+  {id:'9',name:'9号线',color:'#71C5E8',s:['松江南站','醉白池','松江体育中心','松江新城','松江大学城','洞泾','佘山','泗泾','九亭','中春路','七宝','星中路','合川路','漕河泾','桂林路','宜山路','徐家汇','肇嘉浜路','嘉善路','打浦桥','马当路','陆家浜路','小南门','商城路','世纪大道','杨高中路','芳甸路','蓝天路','台儿庄路','金桥','金吉路','曹路']},
+  {id:'10',name:'10号线',color:'#C7A8CB',s:['虹桥火车站','虹桥2号航站楼','虹桥1号航站楼','上海动物园','龙溪路','水城路','伊犁路','宋园路','虹桥路','交通大学','上海图书馆','陕西南路','新天地','老西门','豫园','南京东路','天潼路','四川北路','海伦路','邮电新村','四平路','同济大学','国权路','五角场','江湾体育场','三门路','殷高东路','新江湾城']},
+  {id:'11',name:'11号线',color:'#84161D',s:['嘉定北','嘉定西','白银路','嘉定新城','马陆','陈翔公路','南翔','桃浦新村','武威路','祁连山路','李子园','上海西站','真如','枫桥路','曹杨路','隆德路','江苏路','交通大学','徐家汇','上海游泳馆','龙华','云锦路','龙耀路','东方体育中心','三林','三林东','浦三路','御桥','罗山路','秀沿路','康新公路','迪士尼']},
+  {id:'12',name:'12号线',color:'#007B64',s:['七莘路','虹莘路','顾戴路','东兰路','虹梅路','虹漕路','桂林公园','漕宝路','龙漕路','龙华','龙华中路','大木桥路','嘉善路','陕西南路','南京西路','汉中路','曲阜路','天潼路','国际客运中心','提篮桥','大连路','江浦公园','宁国路','隆昌路','爱国路','复兴岛','东陆路','巨峰路','杨高北路','金京路','申江路','金海路']},
+];
+
+// ======================== 广州 ========================
+metro.lines.guangzhou = [
+  {id:'1',name:'1号线',color:'#FFE100',s:['西塱','坑口','花地湾','芳村','黄沙','长寿路','陈家祠','西门口','公园前','农讲所','烈士陵园','东山口','杨箕','体育西路','体育中心','广州东站']},
+  {id:'2',name:'2号线',color:'#0072B5',s:['广州南站','石壁','会江','南浦','洛溪','南洲','东晓南','江泰路','昌岗','江南西','市二宫','海珠广场','公园前','纪念堂','越秀公园','广州火车站','三元里','飞翔公园','白云公园','白云文化广场','萧岗','江夏','黄边','嘉禾望岗']},
+  {id:'3',name:'3号线',color:'#F08300',s:['番禺广场','市桥','汉溪长隆','大石','厦滘','沥滘','大塘','客村','广州塔','珠江新城','体育西路','石牌桥','岗顶','华师','五山','天河客运站','林和西','广州东站','燕塘','梅花园','京溪南方医院','同和','永泰','白云大道北','嘉禾望岗','龙归','人和','高增','机场南','机场北']},
+  {id:'4',name:'4号线',color:'#0091DA',s:['黄村','车陂','车陂南','万胜围','官洲','大学城北','大学城南','新造','石碁','海傍','低涌','东涌','庆盛','黄阁汽车城','黄阁','蕉门','金洲','飞沙角','广隆','大涌','塘坑','南横','南沙客运港']},
+  {id:'5',name:'5号线',color:'#B3131B',s:['滘口','坦尾','中山八','西场','西村','广州火车站','小北','淘金','区庄','动物园','杨箕','五羊邨','珠江新城','猎德','潭村','员村','科韵路','车陂南','东圃','三溪','鱼珠','大沙地','大沙东','文冲','双沙','庙头','夏园','保盈大道','广州开发区','黄埔新港']},
+  {id:'6',name:'6号线',color:'#72267B',s:['浔峰岗','横沙','沙贝','河沙','坦尾','如意坊','黄沙','文化公园','海珠广场','北京路','团一大广场','东湖','东山口','区庄','黄花岗','沙河顶','天平架','燕塘','天河客运站','长湴','植物园','龙洞','柯木塱','高塘石','黄陂','金峰','暹岗','苏元','萝岗','香雪']},
+  {id:'7',name:'7号线',color:'#88C5E5',s:['美的大道','北滘公园','美的','南涌','锦龙','陈村','陈村北','大洲','广州南站','石壁','谢村','钟村','汉溪长隆','南村万博','员岗','板桥','大学城南','深井','长洲','洪圣沙','裕丰围','大沙东','姬堂','加庄','科丰路','萝岗','水西','燕山']},
+  {id:'8',name:'8号线',color:'#008FC5',s:['滘心','亭岗','石井','小坪','石潭','聚龙','上步','同德','鹅掌坦','西村','彩虹桥','陈家祠','华林寺','文化公园','同福西','凤凰新村','沙园','宝岗大道','昌岗','晓港','中大','鹭江','客村','赤岗','磨碟沙','新港东','琶洲','万胜围']},
+  {id:'APM',name:'APM线',color:'#00B5E2',s:['林和西','体育中心南','天河南','黄埔大道','妇儿中心','花城大道','大剧院','海心沙','广州塔']},
+  {id:'GF',name:'广佛线',color:'#BED600',s:['新城东','东平','世纪莲','澜石','魁奇路','季华园','同济路','祖庙','普君北路','朝安','桂城','南桂路','礌岗','千灯湖','金融高新区','龙溪','菊树','西塱','鹤洞','沙涌','沙园','燕岗','石溪','南洲','沥滘']},
+];
+
+// ======================== 深圳 ========================
+metro.lines.shenzhen = [
+  {id:'1',name:'1号线',color:'#00B189',s:['罗湖','国贸','老街','大剧院','科学馆','华强路','岗厦','会展中心','购物公园','香蜜湖','车公庙','竹子林','侨城东','华侨城','世界之窗','白石洲','高新园','深大','桃园','大新','鲤鱼门','前海湾','新安','宝安中心','宝体','坪洲','西乡','固戍','后瑞','机场东']},
+  {id:'2',name:'2号线(8号线)',color:'#DB6D1B',s:['赤湾','蛇口港','海上世界','水湾','东角头','湾厦','海月','登良','后海','科苑','红树湾','世界之窗','侨城北','深康','安托山','侨香','香蜜','香梅北','景田','莲花西','福田','市民中心','岗厦北','华强北','燕南','大剧院','湖贝','黄贝岭','新秀','莲塘','梧桐山南','沙头角','海山','盐田港西','深外高中','盐田路','鸿安围','盐田墟','大梅沙','小梅沙']},
+  {id:'3',name:'3号线',color:'#0099CC',s:['福保','益田','石厦','购物公园','福田','少年宫','莲花村','华新','通新岭','红岭','老街','晒布','翠竹','田贝','水贝','草埔','布吉','木棉湾','大芬','丹竹头','六约','塘坑','横岗','永湖','荷坳','大运','爱联','吉祥','龙城广场','南联','双龙']},
+  {id:'4',name:'4号线',color:'#D9001B',s:['福田口岸','福民','会展中心','市民中心','少年宫','莲花北','上梅林','民乐','白石龙','深圳北站','红山','上塘','龙胜','龙华','清湖','清湖北','竹村','茜坑','长湖','观澜','松元厦','观澜湖','牛湖']},
+  {id:'5',name:'5号线',color:'#B9468F',s:['赤湾','荔湾','铁路公园','妈湾','前湾公园','前湾','桂湾','前海湾','临海','宝华','宝安中心','翻身','灵芝','洪浪北','兴东','留仙洞','西丽','大学城','塘朗','长岭陂','深圳北站','民治','五和','坂田','杨美','上水径','下水径','长龙','布吉','百鸽笼','布心','太安','怡景','黄贝岭']},
+  {id:'6',name:'6号线',color:'#0096A0',s:['科学馆','通新岭','体育中心','八卦岭','银湖','翰岭','梅林关','深圳北站','红山','上芬','元芬','阳台山东','官田','上屋','长圳','凤凰城','光明大街','光明','科学公园','楼村','红花山','公明广场','合水口','薯田埔','松岗公园','溪头','松岗']},
+  {id:'7',name:'7号线',color:'#003B7A',s:['西丽湖','西丽','茶光','珠光','龙井','桃源村','深云','安托山','农林','车公庙','上沙','沙尾','石厦','皇岗村','福民','皇岗口岸','赤尾','华强南','华强北','华新','黄木岗','八卦岭','红岭北','笋岗','洪湖','田贝','太安']},
+  {id:'9',name:'9号线',color:'#846E55',s:['前湾','梦海','怡海','荔林','南油西','南油','南山书城','深大南','粤海门','高新南','红树湾南','深湾','深圳湾公园','下沙','车公庙','香梅','景田','梅景','下梅林','梅村','上梅林','孖岭','银湖','泥岗','红岭北','园岭','红岭','红岭南','鹿丹村','人民南','向西村','文锦']},
+  {id:'10',name:'10号线',color:'#DD2C8E',s:['福田口岸','福民','岗厦','岗厦北','莲花村','冬瓜岭','孖岭','雅宝','南坑','光雅园','五和','坂田北','贝尔路','华为','岗头','雪象','甘坑','凉帽山','上李朗','木古','华南城','禾花','平湖','双拥街']},
+  {id:'11',name:'11号线',color:'#622D81',s:['碧头','松岗','后亭','沙井','马安山','塘尾','桥头','福永','机场北','机场','碧海湾','宝安','前海湾','南山','后海','红树湾南','车公庙','福田','岗厦北']},
+  {id:'12',name:'12号线',color:'#3949AB',s:['左炮台东','太子湾','海上世界','花果山','四海','南油','南光','南山','桃园','南头古城','中山公园','同乐南','新安公园','灵芝','上川','流塘','宝安客运站','宝田一路','平峦山','西乡桃源','钟屋南','黄田','兴围','机场东','福围','怀德','福永','桥头西','福海西','国展','国展北','海上田园南','海上田园东','蚝乡','沙蚝','沙井古墟','步涌','朗下','松岗']},
+  {id:'13',name:'13号线',color:'#00897B',s:['东角头','歌剧院','潮汐公园','深圳湾口岸','人才公园','后海','科苑','粤海门','深大','高新中','高新北','西丽高铁','石鼓','留仙洞','百旺','应人石','罗租','石岩','上屋','红坳公园','光明城','德雅路','凤凰城','月亮路','将围','新庄','公明广场','上村','下村','李松蓢']},
+  {id:'14',name:'14号线',color:'#1E88E5',s:['岗厦北','黄木岗','罗湖北','布吉','石芽岭','六约北','四联','坳背','大运','嶂背','南约','宝龙','锦龙','坪山围','坪山广场','坪山中心','坑梓','沙田']},
+  {id:'16',name:'16号线',color:'#6A1B9A',s:['园山西坑','安良','福坑','大康','园山','大安','吉溪','金源','大运','大运中心','龙城公园','黄阁坑','愉园','回龙埔','尚景','盛平','龙园','双龙','新塘围','龙东','宝龙同乐','坪山','新和','六和','坪山围','坪环','东纵纪念馆','沙壆','燕子湖','石井','技术大学','田心']},
+  {id:'20',name:'20号线',color:'#455A64',s:['机场北','国展南','国展','国展北','会展城']},
+];
+
+// ======================== 成都 ========================
+metro.lines.chengdu = [
+  {id:'1',name:'1号线',color:'#003C77',s:['韦家碾','升仙湖','火车北站','人民北路','文殊院','骡马市','天府广场','锦江宾馆','华西坝','省体育馆','倪家桥','桐梓林','火车南站','高新','金融城','孵化园','锦城广场','世纪城','天府三街','天府五街','华府大道','四河','广都','五根松']},
+  {id:'2',name:'2号线',color:'#E4002B',s:['犀浦','天河路','百草路','金周路','金科北路','迎宾大道','茶店子客运站','羊犀立交','一品天下','蜀汉路东','白果林','中医大省医院','通惠门','人民公园','天府广场','春熙路','东门大桥','牛王庙','牛市口','东大路','塔子山公园','成都东客站','成渝立交','惠王陵','洪河','成都行政学院','大面铺','连山坡','界牌','书房','龙平路','龙泉驿']},
+  {id:'3',name:'3号线',color:'#FFD700',s:['成都医学院','石油大学','钟楼','马超西路','团结新区','锦水河','三河场','金华寺东路','植物园','军区总医院','熊猫大道','动物园','昭觉寺南路','驷马桥','李家沱','前锋路','红星桥','市二医院','春熙路','新南门','磨子桥','省体育馆','高升桥','红牌楼','太平园','川藏立交','武青南路','航都大街','迎春桥','东升','双流广场','三里坝','双流西站']},
+  {id:'4',name:'4号线',color:'#44A039',s:['万盛','杨柳河','凤溪河','南熏大道','光华公园','涌泉','凤凰大街','马厂坝','非遗博览园','蔡桥','中坝','成都西站','清江西路','文化宫','草堂北路','中医大省医院','宽窄巷子','骡马市','太升南路','市二医院','玉双路','双桥路','万年场','槐树店','来龙','十陵','成都大学','明蜀王陵','西河']},
+  {id:'7',name:'7号线(环线)',color:'#2E8BC6',loop:true,s:['火车北站','驷马桥','府青路','八里庄','二仙桥','理工大学','崔家店','双店路','槐树店','迎晖路','成都东客站','大观','狮子山','四川师大','琉璃场','三瓦窑','火车南站','神仙树','高朋大道','太平园','武侯大道','龙爪堰','东坡路','文化宫','金沙博物馆','一品天下','茶店子','花照壁','西南交大','九里堤','北站西二路','火车北站']},
+  {id:'10',name:'10号线',color:'#003C77',s:['太平园','簇锦','华兴','金花','双流机场1航站楼','双流机场2航站楼','花桥','新津站','五津','儒林路','新平']},
+  {id:'18',name:'18号线',color:'#006839',s:['火车南站','孵化园','锦城广场东','世纪城','海昌路','西博城','兴隆','天府站','三岔','福田','机场北','天府机场1号2号航站楼','天府机场北']},
+];
+
+// ======================== 杭州 ========================
+metro.lines.hangzhou = [
+  {id:'1',name:'1号线',color:'#E4002B',s:['湘湖','滨康路','西兴','滨和路','江陵路','近江','婺江路','城站','定安路','龙翔桥','凤起路','武林广场','西湖文化广场','打铁关','闸弄口','火车东站','彭埠','七堡','九和路','九堡','客运中心','乔司南','乔司','翁梅','余杭高铁站','南苑','临平']},
+  {id:'2',name:'2号线',color:'#F08300',s:['朝阳','曹家桥','潘水','人民路','杭发厂','人民广场','建设一路','建设三路','振宁路','飞虹路','盈丰路','钱江世纪城','钱江路','庆春广场','庆菱路','建国北路','中河北路','凤起路','武林门','沈塘桥','下宁桥','学院路','古翠路','丰潭路','文新','三坝','虾龙圩','三墩','墩祥街','金家渡','白洋','杜甫村','良渚']},
+  {id:'3',name:'3号线',color:'#FCD600',s:['星桥','黄鹤山','华鹤街','丁桥','桃花湖公园','同协路','华丰路','汽轮广场','新天地街','善贤','大关','香积寺','潮王路','西湖文化广场','武林广场','武林门','黄龙洞','黄龙体育中心','古荡','古荡新村','古墩路','汽车西站','留下','石马']},
+  {id:'4',name:'4号线',color:'#00B3D0',s:['浦沿','杨家墩','中医药大学','联庄','水澄桥','复兴路','南星桥','甬江路','近江','城星路','市民中心','江锦路','钱江路','景芳','新塘','新风','火车东站','彭埠','明石路','黎明','笕桥老街','华中南路','新天地街','皋亭坝','桃花湖公园']},
+  {id:'5',name:'5号线',color:'#009DD9',s:['金星','绿汀路','葛巷','创景路','良睦路','杭师大仓前','永福','五常','蒋村','浙大紫金港','三坝','萍水街','和睦','大运河','拱宸桥东','善贤','西文街','打铁关','宝善桥','建国北路','万安桥','城站','江城路','候潮门','南星桥','聚才路','江晖路','滨康路','博奥路','金鸡路','人民广场','育才北路','通惠中路','火车南站','双桥','姑娘桥']},
+  {id:'6',name:'6号线',color:'#007B5F',s:['双浦','科海路','霞鸣街','美院象山','枫桦西路','之浦路','西浦路','伟业路','诚业路','建业路','长河','江汉路','江陵路','星民','奥体中心','博览中心','钱江世纪城','丰北','昙花庵路','钱江路']},
+  {id:'19',name:'19号线',color:'#0096A0',s:['火车西站','创景路','海创园','西溪湿地北','五联','文三路','沈塘桥','西湖文化广场','驿城路','火车东站','御道','平澜路','耕文路','知行路','萧山国际机场','永盛路']},
+];
+
+// ======================== 武汉 ========================
+metro.lines.wuhan = [
+  {id:'1',name:'1号线',color:'#003F87',s:['径河','三店','码头潭公园','东吴大道','五环大道','额头湾','竹叶海','舵落口','古田一路','古田二路','古田三路','古田四路','汉西一路','宗关','太平洋','硚口路','崇仁路','利济北路','友谊路','循礼门','大智路','三阳路','黄浦路','头道街','二七路','徐州新村','丹水池','新荣','堤角','滕子岗','滠口新城','汉口北']},
+  {id:'2',name:'2号线',color:'#E4002B',s:['天河机场','航空总部','宋家岗','巨龙大道','盘龙城','宏图大道','常青城','金银潭','常青花园','长港路','汉口火车站','范湖','王家墩东','青年路','中山公园','循礼门','江汉路','积玉桥','螃蟹岬','小龟山','洪山广场','中南路','宝通寺','街道口','广埠屯','虎泉','杨家湾','光谷广场','珞雄路','华中科大','光谷大道','佳园路','森林公园','豹澥','光谷七路','金融港北','秀湖','佛祖岭']},
+  {id:'3',name:'3号线',color:'#FCD600',s:['沌阳大道','体育中心','东风公司','三角湖','汉阳客运站','四新大道','陶家岭','龙阳村','王家湾','宗关','双墩','武汉商务区','云飞路','范湖','菱角湖','惠济二路','赵家条','罗家庄','二七小路','兴业路','后湖大道','市民之家','宏图大道']},
+  {id:'4',name:'4号线',color:'#FFE100',s:['柏林','新庙村','临嶂大道','蔡甸广场','凤凰路','新农','知音','集贤','新天','黄金口','孟家铺','玉龙路','永安堂','十里铺','七里庙','五里墩','汉阳火车站','钟家村','拦江路','复兴路','首义路','武昌火车站','梅苑小区','中南路','洪山广场','楚河汉街','青鱼嘴','东亭','岳家嘴','铁机路','罗家港','园林路','仁和路','工业四路','杨春湖','武汉火车站']},
+  {id:'7',name:'7号线',color:'#D9A40A',s:['横店','裕福路','天阳路','腾龙大道','巨龙大道','汤云海路','马池','园博园北','园博园','常码头','武汉商务区','王家墩东','取水楼','香港路','三阳路','徐家棚','湖北大学','新河街','螃蟹岬','小东门','武昌火车站','瑞安街','建安街','湖工大','板桥','野芷湖']},
+  {id:'8',name:'8号线',color:'#009DD9',s:['金潭路','宏图大道','塔子湖','中一路','竹叶山','赵家条','黄浦路','徐家棚','徐东','汪家墩','岳家嘴','梨园','省博湖北日报','中南医院','水果湖','洪山路','小洪山','街道口','马房山','文治街','马湖','野芷湖','黄家湖地铁小镇','军运村']},
+];
+
+// ======================== 南京 ========================
+metro.lines.nanjing = [
+  {id:'1',name:'1号线',color:'#003F87',s:['迈皋桥','红山动物园','南京站','新模范马路','玄武门','鼓楼','珠江路','新街口','张府园','三山街','中华门','安德门','天隆寺','软件大道','花神庙','南京南站','双龙大道','河定桥','胜太路','百家湖','小龙湾','竹山路','天印大道','龙眠大道','南医大','南京交院','中国药科大学']},
+  {id:'2',name:'2号线',color:'#E4002B',s:['鱼嘴','天保街','青莲街','螺塘路','油坊桥','雨润大街','元通','奥体东','兴隆大街','集庆门大街','云锦路','莫愁湖','汉中门','上海路','新街口','大行宫','西安门','明故宫','苜蓿园','下马坊','孝陵卫','钟灵街','马群','金马路','仙鹤门','学则路','仙林中心','南大仙林','经天路']},
+  {id:'3',name:'3号线',color:'#009B63',s:['林场','星火路','东大成贤学院','泰冯路','天润城','柳州东路','上元门','五塘广场','小市','南京站','南京林业大学','鸡鸣寺','浮桥','大行宫','常府街','夫子庙','武定门','雨花门','卡子门','大明路','明发广场','南京南站','宏运大道','胜太西路','天元西路','九龙湖','诚信大道','东大九龙湖','秣周东路']},
+  {id:'4',name:'4号线',color:'#793286',s:['龙江','草场门','云南路','鼓楼','鸡鸣寺','九华山','岗子村','蒋王庙','王家湾','聚宝山','徐庄','金马路','汇通路','灵山','东流','孟北','西岗桦墅','仙林湖']},
+  {id:'7',name:'7号线',color:'#009DD9',s:['仙新路','尧化门','尧化新村','丁家庄南','丁家庄','万寿','晓庄','幕府山','五塘广场','幕府西路','黄方村','钟阜路','古平岗','南艺·二师','清凉山','莫愁湖','大士茶亭','南湖','应天大街','梦都大街东','新城科技园','中胜','嘉陵江东街','永初路','太清路','螺塘路','西善桥']},
+  {id:'10',name:'10号线',color:'#C7A8CB',s:['安德门','小行','中胜','元通','奥体中心','梦都大街','绿博园','江心洲','临江','浦口万汇城','南京工业大学','龙华路','文德路','雨山路']},
+  {id:'S1',name:'S1机场线',color:'#5BA7C9',s:['南京南站','翠屏山','河海大学','吉印大道','正方中路','翔宇路北','翔宇路南','禄口机场']},
+];
+
+// ======================== 西安 ========================
+metro.lines.xian = [
+  {id:'1',name:'1号线',color:'#009DD9',s:['沣河森林公园','北槐','上林路','沣东自贸园','后卫寨','三桥','皂河','枣园','汉城路','开远门','劳动路','玉祥门','洒金桥','北大街','五路口','朝阳门','康复路','通化门','万寿路','长乐坡','浐河','半坡','纺织城']},
+  {id:'2',name:'2号线',color:'#E4002B',s:['北客站','北苑','运动公园','行政中心','凤城五路','市图书馆','大明宫西','龙首原','安远门','北大街','钟楼','永宁门','南稍门','体育场','小寨','纬一街','会展中心','三爻','凤栖原','航天城','韦曲南']},
+  {id:'3',name:'3号线',color:'#FFE100',s:['鱼化寨','丈八北路','延平门','科技路','太白南路','吉祥村','小寨','大雁塔','北池头','青龙寺','延兴门','咸宁路','长乐公园','通化门','胡家庙','石家街','辛家庙','广泰门','桃花潭','浐灞中心','香湖湾','务庄','国际港务区','新筑','保税区']},
+  {id:'4',name:'4号线',color:'#00B189',s:['北客站北广场','元朔路','凤城十二路','凤城九路','文景路','行政中心','市中医院','常青路','百花村','余家寨','大明宫北','大明宫','含元殿','五路口','大差市','和平门','建筑科技大学','西安科大','大雁塔','大唐芙蓉园','曲江池西','金滹沱','航天大道','飞天路','东长安街','神舟大道','航天东路','航天新城']},
+  {id:'5',name:'5号线',color:'#FF9A00',s:['创新港','创新港东','翱翔小镇','沣西文化公园','钓台','东马坊','高桥','文教园','欢乐谷','镐京','复兴大道南','斗门','王寺','阿房宫南','石桥立交','西窑头','汉城南路','金光门','丰庆公园','西北工业大学','边家村','省人民医院','南稍门','文艺路','建筑科技大学','太乙路','雁翔路北口','青龙寺','理工大','黄渠头','马腾空','月登阁','雁鸣湖','西安东站']},
+];
+
+// ======================== 重庆 ========================
+metro.lines.chongqing = [
+  {id:'1',name:'1号线',color:'#E4002B',s:['朝天门','小什字','较场口','七星岗','两路口','鹅岭','大坪','石油路','歇台子','石桥铺','高庙村','马家岩','小龙坎','沙坪坝','杨公桥','烈士墓','磁器口','石井坡','双碑','赖家桥','微电园','陈家桥','大学城','尖顶坡','璧山']},
+  {id:'2',name:'2号线',color:'#009B63',s:['较场口','临江门','黄花园','大溪沟','曾家岩','牛角沱','李子坝','佛图关','大坪','袁家岗','谢家湾','杨家坪','动物园','大堰村','马王场','平安','大渡口','新山村','天堂堡','建桥','金家湾','刘家坝','白居寺','大江','鱼洞']},
+  {id:'3',name:'3号线',color:'#003F87',s:['鱼洞','金竹','鱼胡路','学堂湾','大山村','花溪','岔路口','九公里','麒龙','八公里','二塘','六公里','五公里','四公里','南坪','工贸','铜元局','两路口','牛角沱','华新街','观音桥','红旗河沟','嘉州路','郑家院子','唐家院子','狮子坪','重庆北站南广场','重庆北站北广场','龙头寺','童家院子','金渝','金童路','民心佳园','回兴','双龙','碧津','江北机场T2航站楼']},
+  {id:'6',name:'6号线',color:'#FF6A00',s:['茶园','邱家湾','长生桥','刘家坪','上新街','小什字','大剧院','江北城','五里店','红土地','黄泥塝','红旗河沟','花卉园','大龙山','冉家坝','光电园','大竹林','康庄','九曲河','礼嘉','金山寺','曹家湾','蔡家','向家岗','龙凤溪','状元碑','北碚']},
+  {id:'9',name:'9号线',color:'#92278F',s:['高滩岩','天梨路','沙坪坝','小龙坎','土湾','红岩村','富华路','化龙桥','李家坪','蚂蝗梁','观音桥','鲤鱼池','刘家台','江北城','五里店','溉塘溪公园','头塘','保税港','邮轮母港','何家梁','石盘河','上湾路','青岗坪','宝圣湖','兴科大道','春华大道','兰桂大道','中央公园东','丛岩寺','花石沟']},
+  {id:'10',name:'10号线',color:'#009DD9',s:['王家庄','悦来','中央公园西','中央公园','中央公园东','鹿山','渝北广场','江北机场T3航站楼','江北机场T2航站楼','环山公园','长河','上湾路','民心佳园','重庆北站北广场','重庆北站南广场','龙头寺公园','红土地','鲤鱼池','曾家岩','大礼堂','七星岗','后堡','南坪','万寿路','南湖','兰花路']},
+  {id:'loop',name:'环线',color:'#CDB400',loop:true,s:['重庆西站','上桥','凤鸣山','重庆图书馆','天星桥','沙坪坝','重庆大学','玉带山','南桥寺','体育公园','冉家坝','动步公园','洪湖东路','民安大道','重庆北站南广场','渝鲁','五里店','弹子石','涂山','仁济','上新街','上浩','海棠溪','罗家坝','四公里','南湖','海峡路','谢家湾','奥体中心','陈家坪','彩云湖','二郎','华龙','重庆西站']},
+  {id:'4',name:'4号线',color:'#FF6A00',s:['民安大道','重庆北站北广场','头塘','保税港','虾子碥','金山','寸滩','黑石子','港城','太平冲','唐家沱']},
+];
+
+// ====================================================================
+// 环线展开：把每条环线拆成「内环 / 外环」两条单向线路
+// ====================================================================
+function expandLoops() {
+  Object.keys(metro.lines).forEach(city => {
+    const out = [];
+    metro.lines[city].forEach(l => {
+      if (l.loop) {
+        out.push({ ...l, name: l.name + '(内环)', physical: l.id, physicalName: l.name, loopDir: 'inner', loop: true });
+        out.push({ ...l, id: l.id + '_o', name: l.name + '(外环)', physical: l.id, physicalName: l.name, loopDir: 'outer', loop: true, s: l.s.slice().reverse() });
+      } else {
+        out.push({ ...l, physical: l.id });
+      }
+    });
+    metro.lines[city] = out;
+  });
+}
+// station -> [lineId]（含环线内/外环两条）
+function stationLineIds(lines) {
+  const m = {};
+  lines.forEach(l => l.s.forEach(st => { (m[st] = m[st] || []).push(l.id); }));
+  return m;
+}
+expandLoops();
+
+// ====================================================================
+// 自动计算换乘关系（按 physical 线路分组，避免环线内/外环被误判为换乘）
+// ====================================================================
+function buildTransfers(cityId) {
+  const lines = metro.lines[cityId] || [];
+  const map = {};
+  lines.forEach(l => {
+    const phys = l.physical || l.id;
+    l.s.forEach(st => {
+      if (!map[st]) map[st] = [];
+      if (!map[st].includes(phys)) map[st].push(phys);
+    });
+  });
+  // 只保留连接多条 physical 线路的站
+  const transfers = {};
+  Object.keys(map).forEach(st => {
+    if (map[st].length >= 2) transfers[st] = map[st];
+  });
+  return transfers;
+}
+
+// ====================================================================
+// Dijkstra 最优路径搜索（换乘少 + 总站数短）
+// ====================================================================
+function findPath(cityId, startLineId, startSt, endLineId, endSt, excludeTransfers) {
+  const lines = metro.lines[cityId] || [];
+  const transfers = buildTransfers(cityId);
+  const s2l = stationLineIds(lines);
+  const TRANSFER_PENALTY = 100; // 换乘一次相当于100站，确保换乘次数最少为第一优先级
+
+  // 排除指定换乘站
+  if (excludeTransfers && excludeTransfers.length > 0) {
+    for (const s of excludeTransfers) { delete transfers[s]; }
+  }
+
+  const startLine = lines.find(l => l.id === startLineId);
+  const endLine = lines.find(l => l.id === endLineId);
+  if (!startLine || !endLine) return null;
+
+  const sIdx = startLine.s.indexOf(startSt);
+  const eIdx = endLine.s.indexOf(endSt);
+  if (sIdx < 0 || eIdx < 0) return null;
+
+  // 同线路直达（环线除外：环线两个方向都要走 Dijkstra 以确定单向，不能用数组切片）
+  if (startLineId === endLineId && !startLine.loop) {
+    const stations = sIdx <= eIdx
+      ? startLine.s.slice(sIdx, eIdx + 1)
+      : startLine.s.slice(eIdx, sIdx + 1).reverse();
+    return [{ lineId: startLineId, lineName: startLine.name, color: startLine.color, stations }];
+  }
+
+  // Dijkstra: key = station|lineId, cost = 总站数 + 换乘次数×5
+  const dist = {}, prev = {};
+  const startKey = startSt + '|' + startLineId;
+  dist[startKey] = 0;
+  const pq = [{ station: startSt, lineId: startLineId, key: startKey, cost: 0 }];
+  let endKey = null;
+
+  while (pq.length > 0) {
+    let minI = 0;
+    for (let i = 1; i < pq.length; i++) { if (pq[i].cost < pq[minI].cost) minI = i; }
+    const cur = pq.splice(minI, 1)[0];
+    if (cur.cost > (dist[cur.key] || Infinity)) continue;
+
+    if (cur.station === endSt && cur.lineId === endLineId) { endKey = cur.key; break; }
+
+    const curLine = lines.find(l => l.id === cur.lineId);
+    const curIdx = curLine.s.indexOf(cur.station);
+    const curPhys = curLine.physical || curLine.id;
+    const moves = [];
+
+    // 沿当前线路移动一站：环线为单向（内环/外环），其余双向
+    if (curLine.loop) {
+      const n = curLine.s.length;
+      const next = (curIdx + 1) % n;
+      moves.push({ station: curLine.s[next], lineId: curLine.id, costAdd: 1 });
+    } else {
+      if (curIdx > 0) moves.push({ station: curLine.s[curIdx - 1], lineId: cur.lineId, costAdd: 1 });
+      if (curIdx < curLine.s.length - 1) moves.push({ station: curLine.s[curIdx + 1], lineId: cur.lineId, costAdd: 1 });
+    }
+
+    // 在当前站换乘到其他 physical 线路（环线内/外环视为同一物理线，不互转，方向由用户选择决定）
+    const altLines = s2l[cur.station] || [];
+    for (const altId of altLines) {
+      if (altId === cur.lineId) continue;
+      const altLine = lines.find(l => l.id === altId);
+      const altPhys = altLine ? (altLine.physical || altLine.id) : altId;
+      if (altPhys === curPhys) continue;
+      moves.push({ station: cur.station, lineId: altId, costAdd: TRANSFER_PENALTY, isTransfer: true });
+    }
+
+    for (const mv of moves) {
+      const key = mv.station + '|' + mv.lineId;
+      const nc = cur.cost + mv.costAdd;
+      if (dist[key] === undefined || nc < dist[key]) {
+        dist[key] = nc;
+        prev[key] = { from: cur.key, station: mv.station, lineId: mv.lineId, isTransfer: !!mv.isTransfer };
+        pq.push({ station: mv.station, lineId: mv.lineId, key, cost: nc });
+      }
+    }
+  }
+
+  if (!endKey) return null;
+
+  // 回溯路径
+  const steps = [];
+  let k = endKey;
+  while (k && prev[k]) { steps.unshift(prev[k]); k = prev[k].from; }
+  steps.unshift({ station: startSt, lineId: startLineId, isTransfer: false });
+
+  // 构建段（按 physical 归并：环线内/外环互转视为同一段）
+  const physKey = (lid) => { const l = lines.find(x => x.id === lid); return l ? (l.physical || l.id) : lid; };
+  const segments = [];
+  let curSeg = null;
+  for (const s of steps) {
+    if (!curSeg || physKey(s.lineId) !== curSeg.key) {
+      if (curSeg && curSeg.stations.length >= 2) segments.push(curSeg);
+      const ln = lines.find(l => l.id === s.lineId);
+      curSeg = { key: physKey(s.lineId), lineId: s.lineId, lineName: ln.name, color: ln.color, stations: [s.station] };
+    } else {
+      // 跳过环线闭环处产生的重复站（如 西直门 在首尾各出现一次）
+      if (curSeg.stations[curSeg.stations.length - 1] !== s.station) curSeg.stations.push(s.station);
+    }
+  }
+  if (curSeg && curSeg.stations.length >= 2) segments.push(curSeg);
+
+  // 去重换乘站（前一站是换乘过来的同一站）
+  for (let i = 1; i < segments.length; i++) {
+    const prevLast = segments[i - 1].stations[segments[i - 1].stations.length - 1];
+    const currFirst = segments[i].stations[0];
+    if (prevLast === currFirst) {
+      // 换乘站，保留在上一段末尾，下一段已包含
+    }
+  }
+
+  return segments;
+}
+
+// 强制路径经过指定换乘站
+function findPathVia(cityId, startSt, endSt, viaStation) {
+  const lines = metro.lines[cityId] || [];
+  const startLines = lines.filter(l => l.s.includes(startSt));
+  const endLines = lines.filter(l => l.s.includes(endSt));
+  const viaLines = lines.filter(l => l.s.includes(viaStation));
+
+  let bestPath = null, bestScore = Infinity;
+
+  for (const sl of startLines) {
+    for (const el of endLines) {
+      for (const vl of viaLines) {
+        const path1 = findPath(cityId, sl.id, startSt, vl.id, viaStation);
+        const path2 = findPath(cityId, vl.id, viaStation, el.id, endSt);
+        if (!path1 || !path2 || path1.length === 0 || path2.length === 0) continue;
+
+        // 合并两段路径
+        const merged = [];
+        for (const seg of path1) merged.push({...seg, stations: [...seg.stations]});
+        const lastSeg = merged[merged.length - 1];
+        const firstSeg = path2[0];
+        if (lastSeg.lineId === firstSeg.lineId) {
+          // 同一线路，合并（跳过重复的 viaStation）
+          lastSeg.stations = [...lastSeg.stations, ...firstSeg.stations.slice(1)];
+          for (let j = 1; j < path2.length; j++) merged.push({...path2[j], stations: [...path2[j].stations]});
+        } else {
+          for (const seg of path2) merged.push({...seg, stations: [...seg.stations]});
+        }
+
+        const ps = pathSummary(merged);
+        const score = ps.transfers * 10000 + ps.totalStations;
+        if (score < bestScore) { bestScore = score; bestPath = merged; }
+      }
+    }
+  }
+  return bestPath;
+}
+
+// 收集所有可选换乘站（起点到终点之间实际可达的换乘站）
+function findAvailableTransfers(cityId, startSt, endSt) {
+  const transfers = buildTransfers(cityId);
+  const lines = metro.lines[cityId] || [];
+  const candidates = [];
+
+  for (const [station, tLines] of Object.entries(transfers)) {
+    if (station === startSt || station === endSt) continue;
+    // 快速检查：尝试找一条经过该站的路径
+    const path = findPathVia(cityId, startSt, endSt, station);
+    if (path && path.length > 0) {
+      candidates.push({
+        station,
+        lines: tLines.map(lid => {
+          const ln = lines.find(l => l.id === lid);
+          return ln ? { id: lid, name: ln.name, color: ln.color } : null;
+        }).filter(Boolean)
+      });
+    }
+  }
+  return candidates;
+}
+
+// 计算路径汇总信息
+function pathSummary(path) {
+  if (!path || path.length === 0) return { totalStations: 0, transfers: 0, transferStations: [] };
+  let total = 0; const tStations = [];
+  for (let i = 0; i < path.length; i++) { total += path[i].stations.length; tStations.push(path[i].stations[path[i].stations.length - 1]); }
+  return { totalStations: total, transfers: path.length - 1, transferStations: tStations.slice(0, -1) };
+}
+
+// ====================================================================
+// 广告/热搜数据
+// ====================================================================
+const adData = {
+  beijing: [
+    { type: 'ad', text: '招商银行信用卡新户办卡送200元地铁乘车券', url: 'https://www.cmbchina.com' },
+    { type: 'ad', text: '瑞幸咖啡地铁站门店全场9.9元，新用户首杯免费', url: 'https://www.luckincoffee.com' },
+  ],
+  shanghai: [
+    { type: 'ad', text: '交通银行APP地铁乘车随机立减，最高免单', url: 'https://www.bankcomm.com' },
+    { type: 'ad', text: '美团外卖地铁沿线商家满30减15', url: 'https://www.meituan.com' },
+  ],
+};
+const hotSearchFallback = [
+  { type: 'hot', text: '2026巴黎奥运会今日开幕，中国代表团加油' },
+  { type: 'hot', text: '西瓜大量上市价格降至1元以下' },
+  { type: 'hot', text: '多地发布高温预警，请注意防暑降温' },
+  { type: 'hot', text: '暑期旅游高峰来临，热门景区门票预售告急' },
+  { type: 'hot', text: '华为发布最新鸿蒙系统更新，性能提升30%' },
+];
+
+// ====================================================================
+// 状态
+// ====================================================================
+let state = {
+  city: 'beijing',
+  startLine: null, start: null,
+  endLine: null, end: null,
+  plannedPath: null,          // 计算出的换乘路径
+  tripStations: [],            // 行程中的所有站（展平后）
+  tripSegments: [],            // 行程段信息
+  tripSegIdx: 0, tripIdx: 0,   // 当前段索引、全局站索引
+  timer: null, elapsed: 0, totalSec: 0,
+  reminders: { popup: true, vibrate: true, voice: false, timing: 'both' },
+  history: JSON.parse(localStorage.getItem('metro_history_v2') || '[]'),
+  preFired: new Set(), arriveFired: new Set(), // 用于跟踪多个提醒点
+};
+
+// ===== 真实定位（基站 + 惯性融合）运行时状态 =====
+let loc = {
+  mode: 'idle',            // 'sensor'（惯性驱动）| 'manual'（手动兜底）| 'idle'
+  confidence: 0.5,         // 融合置信度 0~1
+  motionEnabled: false,
+  geoHasFix: false,
+  pdr: { energy: 0, moving: false, armed: false, lastAdvanceTs: 0, stableStopMs: 0, lastEventTs: 0, lastLbsDist: 0 },
+  lbs: { lastLat: null, lastLng: null, lastTs: 0 },
+  segStartTs: 0,           // 当前区间出发时间戳（用于记录区间耗时）
+  verifyAp: null,          // 当前待校验的提醒点
+};
+// 由手动校正学习得到的「站序偏移」（跨行程持久化，用于优化定位）
+let lineOffsets = JSON.parse(localStorage.getItem('metro_offsets_v1') || '{}');   // {lineId: number}
+// 校正样本
+let corrections = JSON.parse(localStorage.getItem('metro_corrections_v1') || '{}'); // {lineId: [{predicted, actual, ts}]}
+// 区间耗时样本（每段平均运行时间）
+let segTimes = JSON.parse(localStorage.getItem('metro_segtimes_v1') || '{}');      // {segKey: {n, total}}
+let verifyFired = {};       // 已弹过校验的提醒点（按 arriveIdx）
+let geoWatchId = null;
+let motionHandlerRef = null;
+
+let sheetMode = '', sheetArg = '', sheetLineId = null;
+
+// 时钟
+setInterval(() => { const d = new Date(); document.getElementById('clock').textContent = d.getHours() + ':' + String(d.getMinutes()).padStart(2, '0'); }, 1000);
+
+// ===== Toast =====
+function showToast(msg, duration) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), duration || 2500);
+}
+
+// ===== 弹窗系统 =====
+function openSheet(mode, arg) {
+  sheetMode = mode; sheetArg = arg || '';
+  const sh = document.getElementById('sheetCenter');
+  const title = document.getElementById('sheetTitle');
+  const list = document.getElementById('sheetList');
+  const tabs = document.getElementById('sheetTabs');
+
+  tabs.style.display = 'none';
+  tabs.innerHTML = '';
+
+  if (mode === 'city') {
+    title.textContent = '选择城市';
+    list.innerHTML = metro.cities.map(c => `
+      <div class="sheet-item ${c.id === state.city ? 'selected' : ''}" onclick="onSelect('city','${c.id}')">
+        ${c.id === state.city ? '📍' : '🏙️'} ${c.name}
+        ${c.id === state.city ? '<span style="font-size:10px;color:#07C160;margin-left:auto;">当前</span>' : ''}
+      </div>`).join('');
+  } else if (mode === 'line') {
+    // 选线路（用于上车站/目的站）
+    const target = arg; // 'start' or 'end'
+    title.textContent = target === 'start' ? '上车站 - 选线路' : '目的站 - 选线路';
+    const lines = metro.lines[state.city] || [];
+    list.innerHTML = lines.map(l => {
+      const isLoop = !!l.loop;
+      const badge = isLoop ? (l.loopDir === 'inner' ? '内环' : '外环') : l.id;
+      const label = isLoop ? (l.name + '（环线·' + l.s.length + '站）') : (l.name + ' (' + l.s[0] + '↔' + l.s[l.s.length - 1] + ')');
+      return `
+      <div class="sheet-item" onclick="onSelect('line_pick','${l.id}','${target}')">
+        <div class="badge" style="background:${l.color};">${badge}</div>${label}
+      </div>`;
+    }).join('');
+  } else if (mode === 'station') {
+    // 选站点
+    const target = arg; // 'start' or 'end'
+    const lineId = sheetLineId;
+    const line = (metro.lines[state.city] || []).find(l => l.id === lineId);
+    if (!line) { closeSheet(); return; }
+    title.textContent = target === 'start' ? '上车站 - 选站' : '目的站 - 选站';
+    const sel = target === 'start' ? state.start : state.end;
+    list.innerHTML = line.s.map((s, i) => `
+      <div class="sheet-item ${sel && sel.name === s ? 'selected' : ''}" onclick="onSelect('station_pick','${i}','${target}')">
+        <div class="badge">${i + 1}</div> ${s}
+      </div>`).join('');
+  } else if (mode === 'reminder') {
+    title.textContent = '选择提醒方式';
+    list.innerHTML = `
+      <div class="sheet-check-item ${state.reminders.popup ? 'checked' : ''}" onclick="onSelect('reminder','popup')">
+        <span>🔔 弹窗提醒</span><div class="check-box">${state.reminders.popup ? '✓' : ''}</div>
+      </div>
+      <div class="sheet-check-item ${state.reminders.vibrate ? 'checked' : ''}" onclick="onSelect('reminder','vibrate')">
+        <span>📳 震动 + 铃声</span><div class="check-box">${state.reminders.vibrate ? '✓' : ''}</div>
+      </div>
+      <div class="sheet-check-item ${state.reminders.voice ? 'checked' : ''}" onclick="onSelect('reminder','voice')">
+        <span>🔊 语音播报</span><div class="check-box">${state.reminders.voice ? '✓' : ''}</div>
+      </div>`;
+  } else if (mode === 'verifyPick') {
+    // 前一站校验：让用户选择“当前实际所在站”
+    // 修复：以预测站为中心，允许向前(更早的站)和向后(更晚的站)选择
+    title.textContent = '你当前实际在哪一站？';
+    const di = displayIdx();
+    const all = state.tripStations;
+    const lo = Math.max(0, di - 8);
+    const hi = Math.min(all.length - 1, di + 12);
+    let html = '';
+    for (let gi = lo; gi <= hi; gi++) {
+      const s = all[gi];
+      const sel = (gi === di) ? ' selected' : '';
+      const tag = (gi === di) ? ' <span style="font-size:10px;color:#07C160;margin-left:auto;">预测站</span>' : '';
+      html += '<div class="sheet-item' + sel + '" onclick="confirmVerify(' + gi + ')">' +
+        '<div class="badge" style="background:#07C160;">' + (gi + 1) + '</div>' + s + tag + '</div>';
+    }
+    list.innerHTML = html;
+  }
+  sh.classList.add('show');
+}
+
+function closeSheet() {
+  if (sheetMode === 'verifyPick' && loc.verifyAp) {
+    // 取消选站则重新弹出校验，避免流程卡死
+    document.getElementById('sheetCenter').classList.remove('show');
+    showVerify(loc.verifyAp);
+    return;
+  }
+  document.getElementById('sheetCenter').classList.remove('show');
+}
+
+function onSelect(mode, val, arg) {
+  if (mode === 'city') {
+    if (val !== state.city) {
+      state.city = val; resetSelection();
+      document.getElementById('cityDisplay').textContent = cityNames[val] + '';
+    }
+    closeSheet();
+    updateUI();
+  } else if (mode === 'line_pick') {
+    // 选择了线路，下一步选站
+    sheetLineId = val;
+    const target = arg;
+    openSheet('station', target);
+  } else if (mode === 'station_pick') {
+    const idx = parseInt(val);
+    const target = arg;
+    const line = (metro.lines[state.city] || []).find(l => l.id === sheetLineId);
+    if (!line) return;
+    const stName = line.s[idx];
+    const dir = line.loopDir ? (line.loopDir === 'inner' ? '内环' : '外环') : '';
+    if (target === 'start') {
+      state.startLine = line; state.start = { name: stName, idx, dir };
+    } else {
+      state.endLine = line; state.end = { name: stName, idx, dir };
+    }
+    closeSheet();
+    updateUI();
+  } else if (mode === 'reminder') {
+    state.reminders[val] = !state.reminders[val];
+    updateReminderDisplay();
+    openSheet('reminder');
+  }
+}
+
+function resetSelection() {
+  state.startLine = null; state.start = null;
+  state.endLine = null; state.end = null;
+  state.plannedPath = null;
+}
+
+// ===== 由用户选择换乘站的路线构建 =====
+// 在上车站与目的站之间，按用户选择的 0~2 个换乘站，逐段拼接路线
+function findPathBetween(cityId, a, b, fixedStartLineId, fixedEndLineId) {
+  const lines = metro.lines[cityId] || [];
+  let aLines = lines.filter(l => l.s.includes(a));
+  let bLines = lines.filter(l => l.s.includes(b));
+  if (fixedStartLineId) { const f = lines.find(l => l.id === fixedStartLineId); if (f) aLines = [f]; }
+  if (fixedEndLineId) { const f = lines.find(l => l.id === fixedEndLineId); if (f) bLines = [f]; }
+  let best = null, bestScore = Infinity;
+  for (const al of aLines) {
+    for (const bl of bLines) {
+      const p = findPath(cityId, al.id, a, bl.id, b);
+      if (!p || p.length === 0) continue;
+      const ps = pathSummary(p);
+      const score = ps.transfers * 10000 + ps.totalStations;
+      if (score < bestScore) { bestScore = score; best = p; }
+    }
+  }
+  return best;
+}
+
+// 生成用户规划路线：系统自动计算上车站 → 目的站 的最优路径（尊重用户所选环线方向）
+function buildUserRoute() {
+  if (!state.start || !state.end || state.start.name === state.end.name) { state.plannedPath = null; return; }
+  // 尊重用户在「上车站 / 目的站」所选的环线方向（内环 / 外环）
+  const fixedStart = state.startLine ? state.startLine.id : null;
+  const fixedEnd = state.endLine ? state.endLine.id : null;
+  const path = findPathBetween(state.city, state.start.name, state.end.name, fixedStart, fixedEnd);
+  state.plannedPath = path;
+  reconcileDirections();
+  renderRouteStations();
+}
+
+// 路线算好后，把上/下车站的"内环/外环"方向标签对齐到实际乘坐方向，
+// 避免用户选了某方向、但最优路线走了另一方向时显示不一致
+function reconcileDirections() {
+  if (!state.plannedPath || state.plannedPath.length === 0) return;
+  const lines = metro.lines[state.city] || [];
+  for (const seg of state.plannedPath) {
+    if (seg.stations[0] === state.start.name) {
+      const l = lines.find(x => x.id === seg.lineId);
+      state.start.dir = l && l.loop ? (l.loopDir === 'inner' ? '内环' : '外环') : '';
+      break;
+    }
+  }
+  for (let i = state.plannedPath.length - 1; i >= 0; i--) {
+    const seg = state.plannedPath[i];
+    if (seg.stations[seg.stations.length - 1] === state.end.name) {
+      const l = lines.find(x => x.id === seg.lineId);
+      state.end.dir = l && l.loop ? (l.loopDir === 'inner' ? '内环' : '外环') : '';
+      break;
+    }
+  }
+}
+
+// ===== 换乘站选择（现已改为：系统自动规划，换乘站以下方列表高亮，点击可改） =====
+
+// ===== 更新选择器UI =====
+function updateUI() {
+  const startTxt = state.start ? (state.start.name + (state.start.dir ? ' · ' + state.start.dir : '')) : '选线 → 选站';
+  document.getElementById('startDisplay').textContent = startTxt;
+  document.getElementById('startDisplay').classList.toggle('placeholder', !state.start);
+  const endTxt = state.end ? (state.end.name + (state.end.dir ? ' · ' + state.end.dir : '')) : '选线 → 选站';
+  document.getElementById('endDisplay').textContent = endTxt;
+  document.getElementById('endDisplay').classList.toggle('placeholder', !state.end);
+
+  const canGo = state.start && state.end && state.start.name !== state.end.name;
+  if (canGo) {
+    buildUserRoute();
+  } else {
+    state.plannedPath = null;
+    renderRouteStations();
+  }
+
+  document.getElementById('btnGo').disabled = !(canGo && state.plannedPath && state.plannedPath.length > 0);
+
+  renderHistory();
+  renderAd();
+  adjustAdHeight();
+}
+
+function needRecompute() {
+  if (!state.plannedPath || !state.start || !state.end || !state.startLine || !state.endLine) return true;
+  return true; // 每次变更都重新算
+}
+
+// ===== 完整线路车站列表：换乘站高亮（亮色）且可点击修改，其他站暗色 =====
+function renderRouteStations() {
+  const container = document.getElementById('pathPreview');
+  const head = document.getElementById('routeHead');
+  const listEl = document.getElementById('routeStations');
+  const path = state.plannedPath;
+
+  if (!path || path.length === 0) {
+    if (state.start && state.end && state.start.name !== state.end.name) {
+      container.classList.add('show');
+      head.textContent = '🚇 完整线路';
+      listEl.innerHTML = '<div style="font-size:12px;color:#e65100;">⚠️ 当前线路/方向无法连通，请尝试改选上/下车站的线路或方向</div>';
+    } else {
+      container.classList.remove('show');
+    }
+    return;
+  }
+
+  // 展平所有站（换乘站只记一次），并标记换乘站
+  const flat = [];
+  for (let i = 0; i < path.length; i++) {
+    const seg = path[i];
+    const stations = seg.stations;
+    const startJ = (i === 0) ? 0 : 1; // 后续段首站即上一段末站（换乘站），不重复
+    for (let j = startJ; j < stations.length; j++) {
+      const isTransfer = (i < path.length - 1) && (j === stations.length - 1);
+      flat.push({
+        name: stations[j],
+        segIdx: i,                       // 该换乘站所属的「前一段」索引
+        isTransfer,
+        isStart: (i === 0 && j === 0),
+        isEnd: (i === path.length - 1 && j === stations.length - 1),
+        color: seg.color,
+        lineName: seg.lineName,
+      });
+    }
+  }
+
+  let transfers = 0;
+  flat.forEach(s => { if (s.isTransfer) transfers++; });
+  head.textContent = '🚇 完整线路（共 ' + flat.length + ' 站，换乘 ' + transfers + ' 次）';
+
+  let html = '<div class="rs-list"><div class="rs-spine"></div>';
+  for (let i = 0; i < flat.length; i++) {
+    const s = flat[i];
+    let cls = 'rs-item';
+    if (s.isTransfer) cls += ' transfer';
+    if (s.isStart) cls += ' start';
+    if (s.isEnd) cls += ' end';
+
+    let dotColor = '#d4d9e0';
+    if (s.isTransfer) dotColor = s.color || '#07C160';
+    else if (s.isStart) dotColor = '#07C160';
+    else if (s.isEnd) dotColor = '#ee0a24';
+
+    let tag = '';
+    if (s.isTransfer) {
+      const nextSeg = path[s.segIdx + 1];
+      const nextName = nextSeg ? nextSeg.lineName : '其他线路';
+      tag = '<div class="rs-tag">换乘 ' + nextName + ' · 点击可改</div>';
+    } else if (s.isStart) {
+      tag = '<div class="rs-tag">起点</div>';
+    } else if (s.isEnd) {
+      tag = '<div class="rs-tag">终点</div>';
+    }
+
+    const onclick = s.isTransfer
+      ? (' onclick="clickTransfer(\'' + s.name.replace(/'/g, "\\'") + '\',' + s.segIdx + ')"')
+      : '';
+    html += '<div class="' + cls + '"' + onclick + '>' +
+      '<div class="rs-rail"><div class="rs-dot" style="background:' + dotColor + ';"></div></div>' +
+      '<div class="rs-body"><div class="rs-name">' + s.name + '</div>' + tag + '</div>' +
+    '</div>';
+  }
+  html += '</div>';
+  listEl.innerHTML = html;
+  container.classList.add('show');
+  adjustAdHeight();
+}
+
+// ===== 点击换乘站：只显示「当前段线路」上的可换乘站点，让用户手动改换乘站 =====
+function clickTransfer(stationName, segIdx) {
+  if (!state.plannedPath || state.tripIdx > 0) return;
+  if (!state.start || !state.end) return;
+
+  const seg = state.plannedPath[segIdx];
+  if (!seg) return;
+  const lineId = seg.lineId;
+  const lines = metro.lines[state.city] || [];
+  const line = lines.find(l => l.id === lineId);
+  if (!line) return;
+
+  const transfers = buildTransfers(state.city);
+  // 只列出当前线路(lineId)上、可换乘到其他线路的站点，且排除当前换乘站
+  const cand = line.s.filter(st =>
+    st !== stationName &&
+    transfers[st] && transfers[st].some(id => id !== lineId)
+  );
+  if (cand.length === 0) { showToast('「' + seg.lineName + '」上暂无其他换乘站', 2000); return; }
+
+  const sh = document.getElementById('sheetCenter');
+  const title = document.getElementById('sheetTitle');
+  const list = document.getElementById('sheetList');
+  const tabs = document.getElementById('sheetTabs');
+  tabs.style.display = 'none'; tabs.innerHTML = '';
+
+  title.textContent = '在「' + seg.lineName + '」上改换乘站';
+  list.innerHTML = '<div style="padding:8px 16px;font-size:12px;color:#999;">当前在「' + stationName + '」换乘，可改在以下站点换乘（仅本线路）：</div>' +
+    cand.map(st => {
+      const tlines = (transfers[st] || []).filter(id => id !== lineId);
+      const tags = tlines.map(id => {
+        const ln = lines.find(l => l.id === id);
+        return ln ? '<span style="display:inline-block;background:' + ln.color + ';color:#fff;font-size:9px;padding:1px 5px;border-radius:4px;margin:0 2px;">' + ln.name + '</span>' : '';
+      }).join('');
+      return '<div class="sheet-item" onclick="switchTransferStation(\'' + lineId + '\',' + segIdx + ',\'' + st.replace(/'/g, "\\'") + '\')" style="flex-direction:column;align-items:flex-start;gap:4px;padding:13px 20px;">' +
+        '<div style="font-size:15px;font-weight:600;color:#1a1a2e;">📍 ' + st + '</div>' +
+        '<div style="font-size:11px;">换乘：' + (tags || '其他线路') + '</div>' +
+      '</div>';
+    }).join('');
+  sh.classList.add('show');
+}
+
+// 保持继续乘坐当前线路(lineId)直到新换乘站，再换乘前往终点
+function switchTransferStation(lineId, segIdx, newStation) {
+  if (!state.start || !state.end) return;
+  const cityId = state.city;
+  const startSt = state.start.name, endSt = state.end.name;
+  const startLineId = state.startLine ? state.startLine.id : lineId;
+  const endLineId = state.endLine ? state.endLine.id : lineId;
+
+  const p1 = findPath(cityId, startLineId, startSt, lineId, newStation);
+  const p2 = findPath(cityId, lineId, newStation, endLineId, endSt);
+  if (!p1 || !p2 || p1.length === 0 || p2.length === 0) {
+    showToast('无法经「' + newStation + '」换乘到达', 2000);
+    return;
+  }
+
+  const merged = [];
+  for (const s of p1) merged.push({ ...s, stations: [...s.stations] });
+  const last = merged[merged.length - 1], first = p2[0];
+  if (last.lineId === first.lineId) {
+    last.stations = last.stations.concat(first.stations.slice(1));
+    for (let j = 1; j < p2.length; j++) merged.push({ ...p2[j], stations: [...p2[j].stations] });
+  } else {
+    for (const s of p2) merged.push({ ...s, stations: [...s.stations] });
+  }
+
+  state.plannedPath = merged;
+  closeSheet();
+  renderRouteStations();
+  showToast('已改为在「' + newStation + '」换乘', 1800);
+}
+
+function updateReminderDisplay() {
+  const r = state.reminders, parts = [];
+  if (r.popup) parts.push('弹窗提醒');
+  if (r.vibrate) parts.push('震动铃声');
+  if (r.voice) parts.push('语音播报');
+  document.getElementById('reminderDisplay').textContent = parts.length > 0 ? parts.join(' + ') : '未选择';
+}
+
+// ===== 常用路线（最多4条） =====
+function addToHistory() {
+  if (!state.start || !state.end) return;
+  const startLineId = state.startLine ? state.startLine.id : '';
+  const endLineId = state.endLine ? state.endLine.id : '';
+
+  const route = {
+    city: state.city,
+    startLineId, endLineId,
+    startName: state.start.name, endName: state.end.name,
+    timing: state.reminders.timing,
+    locked: false, ts: Date.now(),
+  };
+  // 如果有多段换乘，记录路径
+  if (state.plannedPath && state.plannedPath.length > 0) {
+    route.transferInfo = state.plannedPath.map(s => ({
+      lineId: s.lineId, lineName: s.lineName,
+      first: s.stations[0], last: s.stations[s.stations.length - 1]
+    }));
+  }
+
+  const existIdx = state.history.findIndex(f =>
+    f.city === route.city && f.startName === route.startName && f.endName === route.endName
+  );
+  if (existIdx >= 0) {
+    route.locked = state.history[existIdx].locked;
+    state.history.splice(existIdx, 1);
+    state.history.unshift(route);
+  } else {
+    state.history.unshift(route);
+    while (state.history.length > 4) {
+      let removed = false;
+      for (let i = state.history.length - 1; i >= 0; i--) {
+        if (!state.history[i].locked) { state.history.splice(i, 1); removed = true; break; }
+      }
+      if (!removed) { state.history.shift(); showToast('常用路线已满（4条均已锁定），请先解锁一条'); break; }
+    }
+  }
+  localStorage.setItem('metro_history_v2', JSON.stringify(state.history));
+  renderHistory();
+}
+
+function toggleLock(e, idx) {
+  e.stopPropagation();
+  if (state.history[idx].locked) {
+    state.history.splice(idx, 1);
+    localStorage.setItem('metro_history_v2', JSON.stringify(state.history));
+    renderHistory();
+    renderAd();
+    showToast('已解锁并移除该路线', 1500);
+  } else {
+    state.history[idx].locked = true;
+    localStorage.setItem('metro_history_v2', JSON.stringify(state.history));
+    renderHistory();
+    renderAd();
+    showToast('已锁定该路线', 1500);
+  }
+}
+
+function renderHistory() {
+  const container = document.getElementById('historyList');
+  if (state.history.length === 0) {
+    container.innerHTML = '<div class="history-empty">行程结束后路线自动显示在此处<br>点击「返程」一键反向 · 点击🔒锁定保留，再点解锁移除</div>';
+    return;
+  }
+  container.innerHTML = state.history.map((f, i) => {
+    const hasTransfer = f.startLineId && f.endLineId && f.startLineId !== f.endLineId;
+    const lockSvgLocked = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="4.5" y="11" width="15" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+    const lockSvgOpen = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="4.5" y="11" width="15" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 7-2.6"/></svg>';
+    const returnSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M4 9h11a5 5 0 0 1 5 5v0"/></svg>';
+    return `
+      <div class="history-item" onclick="loadHistory(${i})">
+        <div class="h-left">
+          <div>
+            <div class="h-route">${f.startName} → ${f.endName}</div>
+            <div class="h-meta">${hasTransfer ? '<span class="h-transfer-badge">换乘</span> ' : ''}${cityNames[f.city] || f.city}</div>
+          </div>
+        </div>
+        <div class="h-return" onclick="returnTrip(event,${i})" title="返程：交换起点与终点">${returnSvg}<span>返程</span></div>
+        <div class="h-lock ${f.locked ? 'locked' : ''}" onclick="toggleLock(event,${i})">${f.locked ? lockSvgLocked : lockSvgOpen}</div>
+      </div>`;
+  }).join('');
+  adjustAdHeight();
+}
+function loadHistory(idx, reverse) {
+  const f = state.history[idx];
+  // 返程：交换起点与终点
+  const startName = reverse ? f.endName : f.startName;
+  const endName   = reverse ? f.startName : f.endName;
+  const lines = metro.lines[f.city] || [];
+  let startLineId = reverse ? f.endLineId : f.startLineId;
+  let endLineId   = reverse ? f.startLineId : f.endLineId;
+
+  // 环线返程：切换到对向（内环⇄外环），避免绕路
+  if (reverse) {
+    const flip = (id) => {
+      const l = lines.find(x => x.id === id);
+      if (!l || !l.loopDir) return id;
+      const target = l.loopDir === 'inner' ? 'outer' : 'inner';
+      const phys = l.physical || l.id;
+      const sib = lines.find(x => (x.physical || x.id) === phys && x.loopDir === target);
+      return sib ? sib.id : id;
+    };
+    startLineId = flip(startLineId);
+    endLineId = flip(endLineId);
+  }
+
+  state.city = f.city;
+  resetSelection();
+  document.getElementById('cityDisplay').textContent = cityNames[f.city] + '';
+
+  let startLoaded = false, endLoaded = false;
+
+  // 尝试从换乘路径恢复方向
+  if (f.transferInfo && f.transferInfo.length > 0) {
+    const firstSeg = f.transferInfo[0];
+    const lastSeg = f.transferInfo[f.transferInfo.length - 1];
+    const sLine = lines.find(l => l.id === startLineId);
+    const eLine = lines.find(l => l.id === endLineId);
+    if (sLine) {
+      const si = sLine.s.indexOf(startName);
+      if (si >= 0) { state.startLine = sLine; state.start = { name: startName, idx: si, dir: sLine.loopDir ? (sLine.loopDir === 'inner' ? '内环' : '外环') : '' }; startLoaded = true; }
+    }
+    if (eLine) {
+      const ei = eLine.s.indexOf(endName);
+      if (ei >= 0) { state.endLine = eLine; state.end = { name: endName, idx: ei, dir: eLine.loopDir ? (eLine.loopDir === 'inner' ? '内环' : '外环') : '' }; endLoaded = true; }
+    }
+  }
+
+  // 回退：尝试所有线路找该站
+  if (!startLoaded) {
+    const sl = lines.find(l => l.s.includes(startName));
+    if (sl) { state.startLine = sl; state.start = { name: startName, idx: sl.s.indexOf(startName) }; }
+  }
+  if (!endLoaded) {
+    const el = lines.find(l => l.s.includes(endName));
+    if (el) { state.endLine = el; state.end = { name: endName, idx: el.s.indexOf(endName) }; }
+  }
+
+  // 路线由上/下车站自动重新规划（buildUserRoute 会重算），无需恢复手动换乘站
+  if (f.timing) state.reminders.timing = f.timing;
+
+  updateUI();
+}
+
+// 返程：交换起终点并载入（锁定状态不影响）
+function returnTrip(e, idx) {
+  e.stopPropagation();
+  loadHistory(idx, true);
+  showToast('已切换为返程：' + state.start.name + ' → ' + state.end.name, 1600);
+}
+
+// ===== 广告位自适应：填满剩余屏幕空间 =====
+function adjustAdHeight() {
+  const phone = document.getElementById('phone');
+  const content = document.getElementById('contentArea');
+  const ad = document.getElementById('adSection');
+  if (!phone || !content || !ad) return;
+  requestAnimationFrame(() => {
+    const phoneH = phone.clientHeight;
+    const statusEl = document.querySelector('.phone-status');
+    const statusH = statusEl ? statusEl.offsetHeight : 42;
+    const avail = phoneH - statusH;
+    const contentH = content.scrollHeight;
+    const adH = ad.offsetHeight || 96;
+    if (contentH + adH <= avail) {
+      // 内容较少：广告位填满剩余空间
+      ad.style.flex = '1 1 auto';
+      content.style.flex = '0 1 auto';
+      content.style.overflowY = 'visible';
+    } else {
+      // 内容较多：内容区滚动，广告位固定高度始终可见
+      content.style.flex = '1 1 auto';
+      ad.style.flex = '0 0 auto';
+      content.style.overflowY = 'auto';
+    }
+  });
+}
+
+// ===== 广告位渲染 =====
+function renderAd() {
+  const container = document.getElementById('adList');
+  const cityAds = adData[state.city] || [];
+  const historyCount = state.history.length;
+
+  // 广告位高度自适应：常用路线越多，广告位越小
+  let adItems = [];
+  if (cityAds.length > 0) {
+    const maxAds = Math.max(0, 3 - historyCount);
+    adItems = cityAds.slice(0, maxAds);
+  }
+
+  if (adItems.length === 0) {
+    // 无广告 → 显示热搜新闻
+    const maxHot = Math.max(1, 3 - historyCount);
+    adItems = hotSearchFallback.slice(0, maxHot);
+  }
+
+  container.innerHTML = adItems.map(item => {
+    const isAd = item.type === 'ad';
+    return `
+      <div class="ad-item" onclick="${isAd && item.url ? "window.open('" + item.url + "','_blank')" : ''}">
+        <span class="ad-badge">${isAd ? '广告' : '热搜'}</span>
+        <span class="ad-text ${!isAd ? 'hot' : ''}">${item.text}</span>
+        ${item.url ? '<span class="ad-link-icon">›</span>' : ''}
+      </div>`;
+  }).join('');
+
+  // 如果全部为空，隐藏广告区
+  document.getElementById('adSection').style.display = adItems.length === 0 ? 'none' : 'flex';
+  adjustAdHeight();
+}
+
+// ===== 开始行程（真实定位：基站 + 惯性融合） =====
+function startTrip() {
+  if (!state.start || !state.end || state.start.name === state.end.name) return;
+  if (!state.plannedPath || state.plannedPath.length === 0) { showToast('无法计算路径'); return; }
+
+  // 展平所有站点
+  const allStations = [];
+  const segments = [];
+  for (let i = 0; i < state.plannedPath.length; i++) {
+    const seg = state.plannedPath[i];
+    const segData = {
+      lineId: seg.lineId, lineName: seg.lineName, color: seg.color,
+      stations: seg.stations,
+      startGlobalIdx: allStations.length,
+    };
+    if (i === 0) {
+      allStations.push(...seg.stations);
+    } else {
+      // 换乘站只加一次
+      allStations.push(...seg.stations.slice(1));
+    }
+    segData.endGlobalIdx = allStations.length - 1;
+    segments.push(segData);
+  }
+
+  state.tripStations = allStations;
+  state.tripSegments = segments;
+  state.tripSegIdx = 0;
+  state.tripIdx = 0;
+  state.preFired = new Set();
+  state.arriveFired = new Set();
+  verifyFired = {};
+
+  // 重置定位运行时
+  loc.mode = 'manual';
+  loc.confidence = 0.5;
+  loc.geoHasFix = false;
+  loc.verifyAp = null;
+  loc.pdr = { energy:0, moving:false, armed:false, lastAdvanceTs:0, stableStopMs:0, lastEventTs:0, lastLbsDist:0 };
+  loc.lbs = { lastLat:null, lastLng:null, lastTs:0 };
+  loc.segStartTs = Date.now();
+
+  // 禁用选择器
+  document.querySelectorAll('#selectCard .select-row').forEach(r => { r.style.pointerEvents = 'none'; r.style.opacity = '0.5'; });
+  document.getElementById('cityBar').style.pointerEvents = 'none';
+  document.getElementById('cityBar').style.opacity = '0.5';
+  document.getElementById('btnGo').style.display = 'none';
+  document.getElementById('tripStatus').classList.add('show');
+  document.getElementById('pathPreview').classList.remove('show');
+  document.getElementById('manualNext').style.display = 'inline-block';
+
+  setupRealPositioning();
+  renderProgress();
+  updateTripUI();
+  onTripProgress();
+}
+
+// 当前显示站索引 = 传感器计数 + 随里程累积的漂移修正
+// 关键：漂移随行程里程线性累积，起点(raw=0)时修正为 0，
+// 这样“设定上车站、开始行程”时当前站一定是起点站，不会因历史校正偏移被推到下一站。
+function displayIdx() {
+  const raw = state.tripIdx || 0;
+  const total = state.tripStations.length - 1;
+  if (total <= 0) return 0;
+  const seg = state.tripSegments.find(s => raw >= s.startGlobalIdx && raw <= s.endGlobalIdx);
+  const lineId = seg ? seg.lineId : (state.tripSegments[0] && state.tripSegments[0].lineId);
+  const off = (lineId && lineOffsets[lineId]) ? lineOffsets[lineId] : 0; // 该线全程漂移(站)
+  const val = raw + off * (raw / total); // 比例漂移：起点0，终点约 off
+  return Math.max(0, Math.min(total, Math.round(val)));
+}
+function currentSeg() {
+  const di = displayIdx();
+  return state.tripSegments.find(s => di >= s.startGlobalIdx && di <= s.endGlobalIdx) || null;
+}
+
+// 前进一站（manual=true 为手动点击，限频更宽松）
+function advanceStation(manual) {
+  if (!state.tripStations.length) return;
+  const now = Date.now();
+  const minGap = manual ? 1500 : 8000;
+  if (now - loc.pdr.lastAdvanceTs < minGap) return;
+  const raw = state.tripIdx || 0;
+  const max = state.tripStations.length - 1;
+  if (raw >= max) return;
+  state.tripIdx = raw + 1;
+  loc.pdr.lastAdvanceTs = now;
+  loc.segStartTs = now;
+  onTripProgress();
+}
+
+// 每次前进后的统一处理：进度渲染 + 前一站校验 + 到达提醒 + 学习
+function onTripProgress() {
+  if (!state.tripStations.length) return;
+  renderProgress();
+  updateTripUI();
+
+  const di = displayIdx();
+  const last = state.tripStations.length - 1;
+  const alertPoints = getAlertPoints();
+
+  // 终点到达
+  if (di >= last) {
+    if (!state.arriveFired.has(state.tripStations[last])) {
+      state.arriveFired.add(state.tripStations[last]);
+      recordSegTimeForArrival({ arriveIdx: last });
+      queueAlert('arrive', state.tripStations[last], 3000, { isFinal: true });
+    }
+    return;
+  }
+
+  // 换乘站到达（自动提醒，非校验）
+  for (const ap of alertPoints) {
+    if (ap.isFinal) continue;
+    if (di === ap.arriveIdx && !state.arriveFired.has(ap.stationName)) {
+      state.arriveFired.add(ap.stationName);
+      recordSegTimeForArrival(ap);
+      queueAlert('transfer', ap.stationName, 2000, ap);
+    }
+  }
+
+  // 前一站 → 手动校验弹窗
+  const prePoint = alertPoints.find(p => !p.isFinal && di === p.preIdx) ||
+                   alertPoints.find(p => p.isFinal && di === p.preIdx);
+  if (prePoint && !verifyFired[prePoint.arriveIdx]) {
+    verifyFired[prePoint.arriveIdx] = true;
+    showVerify(prePoint);
+  }
+}
+
+// ===== 真实定位：惯性(PDR) + 基站(LBS) 融合互相校验 =====
+function setupRealPositioning() {
+  // 惯性：加速度计（PDR 检测列车启停）
+  if (typeof DeviceMotionEvent !== 'undefined') {
+    const attach = () => {
+      motionHandlerRef = onDeviceMotion;
+      window.addEventListener('devicemotion', motionHandlerRef);
+      loc.motionEnabled = true;
+    };
+    const req = DeviceMotionEvent.requestPermission;
+    if (req && typeof req === 'function') {
+      // iOS 13+ 需在用户手势内授权（startTrip 本身由点击触发）
+      try { req.call(DeviceMotionEvent).then(st => { if (st === 'granted') attach(); }).catch(() => {}); }
+      catch (e) { attach(); }
+    } else {
+      attach();
+    }
+  }
+  // 基站 LBS
+  startGeo();
+}
+
+function haversine(la1, lo1, la2, lo2) {
+  const R = 6371000, r = Math.PI / 180;
+  const dLa = (la2 - la1) * r, dLo = (lo2 - lo1) * r;
+  const a = Math.sin(dLa / 2) ** 2 + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin(dLo / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function onDeviceMotion(e) {
+  if (loc.mode === 'manual') loc.mode = 'sensor';
+  const a = e.accelerationIncludingGravity || e.acceleration;
+  if (!a) return;
+  const mag = Math.sqrt((a.x || 0) ** 2 + (a.y || 0) ** 2 + (a.z || 0) ** 2);
+  const dev = Math.abs(mag - 9.8);                  // 去重力后的振动量
+  loc.pdr.energy = loc.pdr.energy * 0.9 + dev * 0.1; // EMA 平滑
+  const MOVE_T = 1.0;                              // 运动阈值（可按需微调）
+  const moving = loc.pdr.energy > MOVE_T;
+  const now = Date.now();
+  const dt = loc.pdr.lastEventTs ? now - loc.pdr.lastEventTs : 200;
+  loc.pdr.lastEventTs = now;
+
+  if (moving && !loc.pdr.moving) {
+    // 由静止进入运动 → 列车出发
+    loc.pdr.armed = true;
+    loc.pdr.stableStopMs = 0;
+    loc.segStartTs = now;
+  }
+  if (!moving) loc.pdr.stableStopMs += dt; else loc.pdr.stableStopMs = 0;
+  loc.pdr.moving = moving;
+
+  // 稳定停车超过阈值 → 抵达一站
+  if (loc.pdr.armed && loc.pdr.stableStopMs > 3500) {
+    loc.pdr.armed = false;
+    loc.pdr.stableStopMs = 0;
+    advanceStation(false);
+  }
+}
+
+function startGeo() {
+  if (!('geolocation' in navigator)) return;
+  try {
+    geoWatchId = navigator.geolocation.watchPosition(onGeoPos, onGeoErr,
+      { enableHighAccuracy: false, maximumAge: 5000, timeout: 15000 });
+  } catch (e) { /* 不支持 */ }
+}
+function onGeoPos(pos) {
+  loc.geoEnabled = true; loc.geoHasFix = true;
+  const lat = pos.coords.latitude, lng = pos.coords.longitude;
+  const now = Date.now();
+  if (loc.lbs.lastLat !== null) {
+    const d = haversine(loc.lbs.lastLat, loc.lbs.lastLng, lat, lng);
+    const dt = (now - loc.lbs.lastTs) / 1000;
+    if (dt > 0) {
+      loc.pdr.lastLbsDist = (loc.pdr.lastLbsDist || 0) + d;
+      // 与 PDR 互相校验：LBS 检测到移动 → 提升置信
+      loc.confidence = Math.min(1, loc.confidence + 0.02);
+      // LBS 累计位移超过约一站，作为独立“前进”信号（限频）
+      if (loc.pdr.lastLbsDist > 800) {
+        if (now - loc.pdr.lastAdvanceTs > 8000) advanceStation(false);
+        loc.pdr.lastLbsDist = 0;
+      }
+    }
+  }
+  loc.lbs.lastLat = lat; loc.lbs.lastLng = lng; loc.lbs.lastTs = now;
+}
+function onGeoErr() {
+  loc.geoHasFix = false;
+  loc.confidence = Math.max(0.2, loc.confidence - 0.01);
+}
+
+function stopRealPositioning() {
+  if (motionHandlerRef) { window.removeEventListener('devicemotion', motionHandlerRef); motionHandlerRef = null; }
+  if (geoWatchId !== null && 'geolocation' in navigator) {
+    try { navigator.geolocation.clearWatch(geoWatchId); } catch (e) {}
+    geoWatchId = null;
+  }
+  loc.mode = 'idle';
+  const mn = document.getElementById('manualNext');
+  if (mn) mn.style.display = 'none';
+}
+
+// ===== 前一站手动校验 + 校正学习（后台据此优化定位） =====
+function showVerify(ap) {
+  loc.verifyAp = ap;
+  const predicted = state.tripStations[ap.arriveIdx];
+  document.getElementById('verifyStation').textContent = predicted;
+  document.getElementById('verifySub').textContent = ap.isFinal
+    ? '下一站是终点，请准备下车' : (ap.nextLineName ? '下一站换乘 ' + ap.nextLineName : '下一站请准备');
+  document.getElementById('verifyOverlay').classList.add('show');
+}
+function verifyCorrect() {
+  const ap = loc.verifyAp; if (!ap) return;
+  document.getElementById('verifyOverlay').classList.remove('show');
+  recordSegTimeForArrival(ap);
+  showToast('已确认：' + state.tripStations[ap.arriveIdx], 1500);
+  loc.verifyAp = null;
+}
+function verifyWrong() {
+  document.getElementById('verifyOverlay').classList.remove('show');
+  openSheet('verifyPick');
+}
+function confirmVerify(actualIdx) {
+  const ap = loc.verifyAp; if (!ap) { closeSheet(); return; }
+  const di = displayIdx();
+  const raw = state.tripIdx || 0;
+  const total = state.tripStations.length - 1;
+  const stationName = state.tripStations[actualIdx];
+  const seg = currentSeg() || state.tripSegments[0];
+  const lineId = seg ? seg.lineId : null;
+  if (lineId && total > 0) {
+    const prev = lineOffsets[lineId] || 0;
+    // 目标：displayIdx(raw) 应 == actualIdx。
+    //   displayIdx ≈ raw + off*raw/total ⇒ off ≈ (actualIdx-raw)*total/raw
+    //   （raw>2 才学习，避免起点附近抖动；raw<=2 时沿用上次偏移）
+    let target = (raw > 2) ? (actualIdx - raw) * total / raw : prev;
+    target = Math.max(-4, Math.min(4, target));               // 夹在合理漂移范围
+    lineOffsets[lineId] = prev * 0.6 + target * 0.4;           // EMA 平滑学习偏移
+    localStorage.setItem('metro_offsets_v1', JSON.stringify(lineOffsets));
+    corrections[lineId] = corrections[lineId] || [];
+    corrections[lineId].push({ predicted: di, actual: actualIdx, ts: Date.now() });
+    if (corrections[lineId].length > 50) corrections[lineId].shift();
+    localStorage.setItem('metro_corrections_v1', JSON.stringify(corrections));
+    // 重锚：使 displayIdx == actualIdx（反解 raw = actualIdx / (1 + off/total)）
+    const denom = 1 + lineOffsets[lineId] / total;
+    state.tripIdx = Math.max(0, Math.round(actualIdx / denom));
+  } else {
+    state.tripIdx = actualIdx;
+  }
+  loc.pdr.lastAdvanceTs = Date.now();
+  loc.segStartTs = Date.now();
+  loc.verifyAp = null;
+  closeSheet();
+  showToast('已校准到：' + stationName, 1600);
+  onTripProgress();
+}
+function recordSegTimeForArrival(ap) {
+  const di = ap.arriveIdx;
+  if (di <= 0) return;
+  const fromSt = state.tripStations[di - 1];
+  const toSt = state.tripStations[di];
+  const seg = state.tripSegments.find(s => di >= s.startGlobalIdx && di <= s.endGlobalIdx);
+  const lineId = seg ? seg.lineId : null;
+  if (!lineId) return;
+  const key = lineId + '::' + fromSt + '->' + toSt;
+  const elapsed = Date.now() - loc.segStartTs;
+  if (elapsed < 1000) return;
+  const rec = segTimes[key] || { n: 0, total: 0 };
+  rec.n += 1; rec.total += elapsed;
+  segTimes[key] = rec;
+  localStorage.setItem('metro_segtimes_v1', JSON.stringify(segTimes));
+}
+
+function getAlertPoints() {
+  const points = [];
+  for (let i = 0; i < state.tripSegments.length; i++) {
+    const seg = state.tripSegments[i];
+    const lastStation = seg.stations[seg.stations.length - 1];
+    const globalEnd = seg.endGlobalIdx;
+    const isFinal = i === state.tripSegments.length - 1;
+    const preIdx = Math.max(0, globalEnd - 1);
+    const nextSeg = !isFinal ? state.tripSegments[i + 1] : null;
+    points.push({
+      stationName: lastStation,
+      preIdx,
+      arriveIdx: globalEnd,
+      isFinal,
+      lineName: seg.lineName,
+      lineColor: seg.color,
+      nextLineName: nextSeg ? nextSeg.lineName : null,
+      nextLineColor: nextSeg ? nextSeg.color : null,
+    });
+  }
+  // 去重
+  const seen = new Set();
+  return points.filter(p => { if (seen.has(p.stationName)) return false; seen.add(p.stationName); return true; });
+}
+
+function updateTripUI() {
+  const allSt = state.tripStations;
+  if (!allSt.length) return;
+
+  // 当前段信息
+  const di = displayIdx();
+  let segName = '';
+  const seg = state.tripSegments.find(s => di >= s.startGlobalIdx && di <= s.endGlobalIdx);
+  if (seg) segName = seg.lineName + ' ' + seg.stations[0] + ' → ' + seg.stations[seg.stations.length - 1];
+  document.getElementById('tripSegName').textContent = segName;
+
+  // 当前站 / 下一站 + 定位状态
+  const nextIdx = Math.min(allSt.length - 1, di + 1);
+  const confPct = Math.round(loc.confidence * 100);
+  const modeTxt = loc.mode === 'sensor' ? '惯性+基站融合' : '手动校准';
+  const geoTxt = loc.geoHasFix ? '基站已定位' : '基站无信号';
+  document.getElementById('nextStationLine').innerHTML =
+    '<div style="text-align:center;font-size:13px;color:#6b8e6d;">当前：' + (allSt[di] || '') + ' ｜ 下一站：' + allSt[nextIdx] + '</div>' +
+    '<div style="display:flex;justify-content:center;gap:10px;margin-top:4px;font-size:10px;color:#999;">' +
+      '<span>定位：' + modeTxt + '</span><span>置信 ' + confPct + '%</span><span>' + geoTxt + '</span>' +
+    '</div>';
+}
+
+function renderProgress() {
+  const allSt = state.tripStations;
+  const di = state.tripIdx;
+  const last = allSt.length - 1;
+
+  // 所有提醒点
+  const alertPoints = getAlertPoints();
+  const preStations = new Set(alertPoints.map(p => p.preIdx));
+  const arriveStations = new Set(alertPoints.filter(p => !p.isFinal).map(p => p.arriveIdx));
+  const finalIdx = last;
+
+  let dots = '', labels = '';
+  for (let i = 0; i < allSt.length; i++) {
+    let cls = 'tr-dot';
+    if (i < di) cls += ' done';
+    else if (i === di) cls += ' curr';
+    else if (i === finalIdx) cls += ' dst';
+    else if (preStations.has(i)) cls += ' rem';
+    else if (arriveStations.has(i)) cls += ' transfer';
+    dots += `<div class="${cls}"></div>`;
+    if (i < allSt.length - 1) dots += `<div class="tr-line ${i < di ? 'done' : ''}"></div>`;
+    labels += `<span class="${i === di ? 'hl' : ''}">${i === 0 || i === last || preStations.has(i) || arriveStations.has(i) ? allSt[i] : ''}</span>`;
+  }
+  document.getElementById('stationDots').innerHTML = dots;
+  document.getElementById('stationLabels').innerHTML = labels;
+}
+
+function showAlert(type, stationName, duration, apInfo) {
+  const ov = document.getElementById('alertOverlay');
+  const titles = {
+    pre_transfer: '下一站换乘',
+    pre_final: '即将到达',
+    arrive: '已到站',
+    transfer: '换乘站'
+  };
+  const icons = {
+    pre_transfer: '🔄',
+    pre_final: '🔔',
+    arrive: '🏁',
+    transfer: '🔄'
+  };
+  const subs = {
+    pre_transfer: apInfo && apInfo.nextLineName ? '下一站换乘' + apInfo.nextLineName : '下一站请准备换乘',
+    pre_final: '下一站是终点，请准备下车',
+    arrive: '已到达目的站，请下车',
+    transfer: apInfo && apInfo.nextLineName ? '请换乘' + apInfo.nextLineName : '请在本站换乘'
+  };
+
+  document.getElementById('alertIcon').textContent = icons[type] || '🔔';
+  document.getElementById('alertTitle').textContent = titles[type] || '提醒';
+  document.getElementById('alertStation').textContent = stationName;
+  document.getElementById('alertSub').textContent = subs[type] || '';
+  document.getElementById('alertDismiss').textContent = Math.round(duration / 1000) + '秒后自动关闭';
+  ov.classList.add('show');
+}
+
+// ===== 提醒弹窗队列：多个提醒串行播放，互不抢占 =====
+let alertQueue = [];
+let alertShowing = false;
+function queueAlert(type, stationName, duration, apInfo) {
+  alertQueue.push({ type, stationName, duration, apInfo });
+  processAlertQueue();
+}
+function processAlertQueue() {
+  if (alertShowing) return;
+  if (alertQueue.length === 0) return;
+  const a = alertQueue.shift();
+  alertShowing = true;
+  showAlert(a.type, a.stationName, a.duration, a.apInfo);
+  setTimeout(() => {
+    const ov = document.getElementById('alertOverlay');
+    ov.classList.remove('show');
+    alertShowing = false;
+    if (a.type === 'arrive') {
+      endTrip();
+    } else {
+      processAlertQueue();
+    }
+  }, a.duration);
+}
+
+function endTrip() {
+  clearInterval(state.timer); state.timer = null;
+  stopRealPositioning();
+  const vo = document.getElementById('verifyOverlay'); if (vo) vo.classList.remove('show');
+  document.querySelectorAll('#selectCard .select-row').forEach(r => { r.style.pointerEvents = ''; r.style.opacity = ''; });
+  document.getElementById('cityBar').style.pointerEvents = '';
+  document.getElementById('cityBar').style.opacity = '';
+  document.getElementById('btnGo').style.display = 'block';
+  document.getElementById('tripStatus').classList.remove('show');
+  document.getElementById('pathPreview').classList.remove('show');
+  addToHistory();
+  adjustAdHeight();
+}
+
+// ===== 初始化 =====
+updateUI();
+renderAd();
+updateReminderDisplay();
+
+// ===== PWA：注册 Service Worker + 安装引导 =====
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  });
+}
+let deferredPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+});
+function installApp() {
+  if (deferredPrompt) {
+    deferredPrompt.prompt();
+    deferredPrompt.userChoice.then(() => { deferredPrompt = null; }).catch(() => {});
+  } else {
+    showInstallGuide();
+  }
+}
+function showInstallGuide() {
+  const ua = navigator.userAgent;
+  const isIOS = /iPhone|iPad|iPod/.test(ua);
+  const isHuawei = /Huawei|HarmonyOS|Honor/.test(ua);
+  let html;
+  if (isIOS) {
+    html = 'iOS Safari：点击底部「分享」按钮 → 选择「<b>添加到主屏幕</b>」→ 输入名称即可。';
+  } else if (isHuawei) {
+    html = '华为手机本机浏览器对“安装到桌面”支持有限，建议这样操作：<br>① 在「应用市场」搜索安装 <b>Chrome（谷歌浏览器）</b>；<br>② 用 Chrome 打开本页面；<br>③ 点 Chrome 右上角「⋮」菜单 → 「<b>添加到主屏幕</b>」。<br>之后桌面会出现 App 图标，点开即全屏运行，和原生 App 一样。';
+  } else {
+    html = '安卓 Chrome / Edge：点浏览器右上角「⋮」菜单 → 「<b>添加到主屏幕</b>」（或「安装应用」）。<br>若菜单里没有该选项，请确认是用 Chrome/Edge 打开、且页面通过 https 访问。';
+  }
+  const sh = document.getElementById('sheetCenter');
+  document.getElementById('sheetTitle').textContent = '📲 安装到手机';
+  const tabs = document.getElementById('sheetTabs'); if (tabs) tabs.style.display = 'none';
+  document.getElementById('sheetList').innerHTML = '<div style="padding:18px 20px;font-size:14px;line-height:1.9;color:#333;">' + html + '</div>';
+  sh.classList.add('show');
+}
+</script>
+</body>
+</html>
