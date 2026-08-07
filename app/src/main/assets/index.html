@@ -207,6 +207,7 @@ body {
 }
 .btn:active { transform:scale(0.97); }
 .btn-go { background:linear-gradient(135deg,#07C160,#06AD56); color:#fff; box-shadow:0 6px 20px rgba(7,193,96,0.28); }
+.btn-stop { background:linear-gradient(135deg,#E53935,#C62828); color:#fff; box-shadow:0 6px 20px rgba(229,57,53,0.30); }
 .btn:disabled { opacity:0.4; cursor:not-allowed; box-shadow:none; }
 
 .trip-status-bar {
@@ -1489,7 +1490,13 @@ function startTrip() {
   document.querySelectorAll('#selectCard .select-row').forEach(r => { r.style.pointerEvents = 'none'; r.style.opacity = '0.5'; });
   document.getElementById('cityBar').style.pointerEvents = 'none';
   document.getElementById('cityBar').style.opacity = '0.5';
-  document.getElementById('btnGo').style.display = 'none';
+  // 开始后把“开始行程”按钮变为“终止行程”（红色），随时可终止
+  const _b = document.getElementById('btnGo');
+  _b.style.display = 'block';
+  _b.disabled = false;
+  _b.textContent = '■ 终止行程';
+  _b.className = 'btn btn-stop';
+  _b.onclick = endTrip;
   document.getElementById('tripStatus').classList.add('show');
   document.getElementById('pathPreview').classList.remove('show');
   document.getElementById('manualNext').style.display = 'inline-block';
@@ -1881,7 +1888,12 @@ function endTrip() {
   document.querySelectorAll('#selectCard .select-row').forEach(r => { r.style.pointerEvents = ''; r.style.opacity = ''; });
   document.getElementById('cityBar').style.pointerEvents = '';
   document.getElementById('cityBar').style.opacity = '';
-  document.getElementById('btnGo').style.display = 'block';
+  const _b = document.getElementById('btnGo');
+  _b.style.display = 'block';
+  _b.textContent = '▶ 开始行程';
+  _b.className = 'btn btn-go';
+  _b.onclick = startTrip;
+  _b.disabled = false;
   document.getElementById('tripStatus').classList.remove('show');
   document.getElementById('pathPreview').classList.remove('show');
   addToHistory();
