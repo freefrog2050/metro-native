@@ -52,13 +52,15 @@ import java.util.List;
 
 /**
  * 前台跟踪服务（真后台保活）：
- *  - 三阶段状态机：WAITING（等待发车）→ RUNNING（行程中）→ ARRIVED（到达）
- *  - 三源融合定位：GPS(LocationManager+GnssStatus) + 惯性(线性加速度) + 基站小区
- *      · 点“开始行程”后进入 WAITING，只有检测到“车动了”才转入 RUNNING 真正起算
- *        （考虑进站/停靠的停车时间，不会一开就跑）
- *      · RUNNING 阶段 ETA 时刻表为先验，基站切换/ GPS 位移交叉验证、互相校正
+ *  - 三阶段状态机：WAITING（等待发车）→ RUNNING（行程中·有信号定位）/ ESTIMATING（估算中·无信号）→ ARRIVED（到达）
+ *  - 三源融合定位：GPS(LocationManager+GnssStatus) + 惯性(线性加速度，检测列车持续振动) + 基站小区
+ *      · 点“开始行程”后进入 WAITING，只有检测到“车真的动了”（持续振动/ GPS 位移/ 基站切换）才发车
+ *        ——排除手持抖动、单次点击造成的误触发；考虑进站停靠停车时间，不会一开就跑
+ *      · 无信号（深层地下、华为拦回调）时绝不假装定位，明确标记为“估算中(无信号)”，按时刻表推算
+ *        并提供“确认已发车”“前一站手动确认”兜底，避免“假行程”乱跳站
+ *      · 基站检测：onCellInfoChanged 回调 + 每 5 秒 getAllCellInfo 轮询兜底（华为机型必须）
  *  - 到站 / 换乘 / 即将到达：弹前台全屏窗（后台也弹）+ 震动 + 铃声(ALARM) + 语音播报
- *  - 实时把状态(阶段/GPS卫星数/基站/是否在动)回传给 UI
+ *  - 实时把状态(阶段/是否真定位/GPS卫星/基站/移动/后台定位权限)回传给 UI
  */
 public class TrackService extends Service {
 
@@ -71,13 +73,13 @@ public class TrackService extends Service {
     private static final int ALERT_ID = 2;
 
     private static final long TICK_MS = 1000;
-    private static final long CELL_POLL_MS = 5000;           // 小区轮询兜底
+    private static final long CELL_POLL_MS = 5000;           // 小区轮询兜底（华为机型必需）
     private static final long DWELL_MS = 6000;               // 小区需稳定停留时长才算一次切换
-    private static final long WAIT_TIMEOUT_MS = 90000;       // 等待发车兜底：超时按时刻表起算
     private static final float AVG_SEG_M = 1300f;            // 平均站距(米)，用于 GPS 位移换算站序
     private static final int PHASE_WAITING = 0;
     private static final int PHASE_RUNNING = 1;
-    private static final int PHASE_ARRIVED = 2;
+    private static final int PHASE_ESTIMATING = 2;
+    private static final int PHASE_ARRIVED = 3;
 
     public interface ProgressListener {
         void onProgress(int idx);
@@ -104,7 +106,6 @@ public class TrackService extends Service {
     private boolean running = false;
     private int phase = PHASE_WAITING;
     private long waitStart = 0;
-    private boolean finalAlerted = false;
 
     private EtaEngine eta;
 
@@ -113,7 +114,6 @@ public class TrackService extends Service {
     private String lastServingCell = null;
     private String pendingCell = null;
     private long pendingSince = 0;
-    private int cellPollCount = 0;
     private boolean cellAvailable = false;
 
     // GPS
@@ -129,7 +129,9 @@ public class TrackService extends Service {
     // 惯性
     private SensorManager sm;
     private boolean inertiaMoving = false;
-    private long inertiaPulseTs = 0;
+    private long inertiaPulseTs = 0;       // 最近一次加速脉冲
+    private int inertiaSpikes = 0;         // 去抖后的脉冲计数（列车持续振动累计）
+    private long inertiaRunStart = 0;      // 连续振动起始时刻
 
     // 媒体
     private Vibrator vibrator;
@@ -173,12 +175,10 @@ public class TrackService extends Service {
             }
 
             eta = new EtaEngine(seg);
-            // 注意：等待发车阶段不锚定 ETA，等真正发车再 resyncTo(0, now)
             displayIndex = 0;
             lastIndex = stations.length - 1;
             phase = PHASE_WAITING;
             waitStart = System.currentTimeMillis();
-            finalAlerted = false;
             running = true;
 
             createChannels();
@@ -205,15 +205,17 @@ public class TrackService extends Service {
             updateMoving();
 
             if (phase == PHASE_WAITING) {
-                if (checkDepart() || (System.currentTimeMillis() - waitStart >= WAIT_TIMEOUT_MS)) {
-                    depart();
-                }
-            } else if (phase == PHASE_RUNNING) {
+                // 只有检测到“车真的动了”才发车；无信号时不自动按时刻表起算，避免“假行程”
+                if (checkDepart()) depart();
+            } else if (phase == PHASE_RUNNING || phase == PHASE_ESTIMATING) {
                 int fused = fusedIndex();
                 if (fused != displayIndex && fused <= lastIndex) {
                     displayIndex = fused;
                     push();   // 触发 JS 端的前一站/换乘/到达提醒判定
                 }
+                // RUNNING 与 ESTIMATING 之间按信号有无自动切换显示
+                if (phase == PHASE_RUNNING && !located()) phase = PHASE_ESTIMATING;
+                else if (phase == PHASE_ESTIMATING && located()) phase = PHASE_RUNNING;
             }
 
             pushStatus();
@@ -221,26 +223,27 @@ public class TrackService extends Service {
         }
     };
 
-    /** 是否检测到“车动了”——多源融合判定 */
+    /** 是否检测到“车动了”——多源融合判定（排除手持抖动/单次点击） */
     private boolean checkDepart() {
         long now = System.currentTimeMillis();
         boolean gpsMove = hasGpsFix && (now - lastGpsTs < 5000) && (lastSpeed > 2.2f || gpsDist > 45f);
         boolean cellMove = pendingCell != null && (now - pendingSince >= DWELL_MS)
                 && !TextUtils.equals(pendingCell, lastServingCell);
-        boolean inertiaMove = inertiaMoving;
-        // 任一证据充分即认为发车；惯性单独出现也接受（地铁起步加速度明显）
+        // 惯性：需连续多次脉冲（≥4 次、持续 ≥2.5s），列车起步是持续振动，单击/抖动手机会被排除
+        boolean inertiaMove = inertiaMoving && inertiaSpikes >= 4
+                && (inertiaRunStart > 0 && now - inertiaRunStart > 2500);
         return gpsMove || cellMove || inertiaMove;
     }
 
     private void depart() {
-        if (phase == PHASE_RUNNING) return;
-        phase = PHASE_RUNNING;
+        if (phase == PHASE_RUNNING || phase == PHASE_ESTIMATING) return;
+        phase = located() ? PHASE_RUNNING : PHASE_ESTIMATING;
         eta.resyncTo(0, System.currentTimeMillis());
         gpsDist = 0;
         lastLoc = null;
         pendingCell = null;
         pendingSince = 0;
-        Log.i("TrackService", "depart -> RUNNING");
+        Log.i("TrackService", "depart -> " + (phase == PHASE_RUNNING ? "RUNNING" : "ESTIMATING"));
     }
 
     /** 手动确认已发车（UI 按钮回退方案，防止检测器失效永远卡在等待） */
@@ -248,7 +251,7 @@ public class TrackService extends Service {
         if (phase == PHASE_WAITING) depart();
     }
 
-    /** ETA 先验 + GPS 位移交叉验证，融合站序 */
+    /** ETA 先验 + GPS 位移交叉验证，融合站序（无信号时退化为纯 ETA 估算） */
     private int fusedIndex() {
         int etaIdx = eta.currentIndex();
         int gpsIdx = hasGpsFix && gpsDist > 150f ? Math.round(gpsDist / AVG_SEG_M) : etaIdx;
@@ -256,9 +259,13 @@ public class TrackService extends Service {
         if (hasGpsFix && gpsDist > 150f) {
             fused = Math.round(etaIdx * 0.6f + gpsIdx * 0.4f);   // GPS 真有信号时参与纠偏
         } else {
-            fused = etaIdx;
+            fused = etaIdx;                                       // 否则纯时刻表估算（已诚实标注）
         }
         return Math.min(fused, lastIndex);
+    }
+
+    private boolean located() {
+        return hasGpsFix || (cellAvailable && lastServingCell != null);
     }
 
     private void updateMoving() {
@@ -282,7 +289,23 @@ public class TrackService extends Service {
                 Log.e("TrackService", "listen cell", e);
             }
         }
+        // 轮询兜底：华为等机型 onCellInfoChanged 不回调，主动 getAllCellInfo 探测切换
+        handler.postDelayed(cellPoll, CELL_POLL_MS);
     }
+
+    /** 每 CELL_POLL_MS 主动拉一次小区信息（弥补回调缺失） */
+    private final Runnable cellPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) return;
+            if (tm != null && Build.VERSION.SDK_INT >= 29 &&
+                    ContextCompat.checkSelfPermission(TrackService.this, Manifest.permission.ACCESS_FINE_LOCATION)
+                            == PackageManager.PERMISSION_GRANTED) {
+                try { onCells(tm.getAllCellInfo()); } catch (Exception e) { Log.e("TrackService", "poll cell", e); }
+            }
+            handler.postDelayed(this, CELL_POLL_MS);
+        }
+    };
 
     private final PhoneStateListener cellListener = new PhoneStateListener() {
         @Override
@@ -344,7 +367,7 @@ public class TrackService extends Service {
 
     /** 基站切换 → 过一站（仅在行程中校正 ETA） */
     private void onHandover() {
-        if (!running || phase != PHASE_RUNNING) return;
+        if (!running || (phase != PHASE_RUNNING && phase != PHASE_ESTIMATING)) return;
         int ni = Math.min(displayIndex + 1, lastIndex);
         if (ni != displayIndex) {
             displayIndex = ni;
@@ -413,10 +436,18 @@ public class TrackService extends Service {
             if (e.sensor.getType() == Sensor.TYPE_LINEAR_ACCELERATION) {
                 float x = e.values[0], y = e.values[1], z = e.values[2];
                 float mag = (float) Math.sqrt(x * x + y * y + z * z);
-                if (mag > 1.2f) {                       // 明显加速脉冲（地铁起步）
+                long now = System.currentTimeMillis();
+                if (mag > 1.5f) {
+                    // 去抖：同一段连续振动累计为多次脉冲（列车持续振动会不断触发）
+                    if (now - inertiaPulseTs > 300) {
+                        inertiaSpikes++;
+                        if (inertiaRunStart == 0) inertiaRunStart = now;
+                    }
+                    inertiaPulseTs = now;
                     inertiaMoving = true;
-                    inertiaPulseTs = System.currentTimeMillis();
-                } else if (System.currentTimeMillis() - inertiaPulseTs > 4000) {
+                } else if (now - inertiaPulseTs > 3000) {
+                    inertiaSpikes = 0;
+                    inertiaRunStart = 0;
                     inertiaMoving = false;
                 }
             }
@@ -531,7 +562,7 @@ public class TrackService extends Service {
         if (idx < 0) idx = 0;
         if (idx > lastIndex) idx = lastIndex;
         displayIndex = idx;
-        if (phase == PHASE_RUNNING) eta.resyncTo(idx, System.currentTimeMillis());
+        if (phase == PHASE_RUNNING || phase == PHASE_ESTIMATING) eta.resyncTo(idx, System.currentTimeMillis());
         push();
     }
 
@@ -541,6 +572,7 @@ public class TrackService extends Service {
         running = false;
         phase = PHASE_ARRIVED;
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(cellPoll);
         if (tm != null) {
             try { tm.listen(cellListener, PhoneStateListener.LISTEN_NONE); } catch (Exception ignored) {}
         }
@@ -562,12 +594,20 @@ public class TrackService extends Service {
     }
 
     private void pushStatus() {
-        // 常驻通知同步阶段/当前站
         updateTrackNotification();
         if (statusListener == null) return;
         try {
+            long now = System.currentTimeMillis();
+            boolean bgLoc = Build.VERSION.SDK_INT < 29 ||
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                            == PackageManager.PERMISSION_GRANTED;
             JSONObject o = new JSONObject();
-            o.put("phase", phase == PHASE_WAITING ? "waiting" : (phase == PHASE_RUNNING ? "running" : "arrived"));
+            o.put("phase", phase == PHASE_WAITING ? "waiting"
+                    : (phase == PHASE_RUNNING ? "running"
+                    : (phase == PHASE_ESTIMATING ? "estimating" : "arrived")));
+            o.put("located", located());
+            o.put("bgLoc", bgLoc);
+            o.put("waitHint", phase == PHASE_WAITING && (now - waitStart > 20000));
             o.put("idx", displayIndex);
             o.put("cur", currentName());
             o.put("next", nextName());
@@ -592,7 +632,9 @@ public class TrackService extends Service {
         createChannels();
         Intent i = new Intent(this, MainActivity.class);
         PendingIntent pi = PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE);
-        String phaseTxt = phase == PHASE_WAITING ? "等待发车…" : (phase == PHASE_RUNNING ? "行程中" : "已到达");
+        String phaseTxt = phase == PHASE_WAITING ? "等待发车…"
+                : (phase == PHASE_RUNNING ? "行程中·定位"
+                : (phase == PHASE_ESTIMATING ? "估算中·无信号" : "已到达"));
         return new NotificationCompat.Builder(this, CH_TRACK)
                 .setContentTitle("地铁提醒 · " + phaseTxt)
                 .setContentText("当前：" + currentName() + "   下一站：" + nextName())

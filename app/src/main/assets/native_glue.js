@@ -108,12 +108,16 @@
           'font-size:12px;padding:6px 10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;';
         (document.body || document.documentElement).appendChild(bar);
       }
-      var phaseTxt = st.phase === 'waiting' ? '等待发车' : (st.phase === 'running' ? '行程中' : '已到达');
+      var phaseTxt = st.phase === 'waiting' ? '等待发车'
+        : (st.phase === 'running' ? '行程中·定位'
+        : (st.phase === 'estimating' ? '估算中·无信号' : '已到达'));
       var gpsTxt = st.hasGps ? ('GPS卫星 ' + (st.gpsSats || 0)) : 'GPS无信号';
       var cellTxt = st.cellAvail ? ('基站 ' + (st.cell || '无')) : '基站不可用';
       var moveTxt = st.moving ? '● 移动中' : '○ 静止';
       var html = '<span>状态：' + phaseTxt + '</span><span>' + gpsTxt + '</span><span>' + cellTxt + '</span><span>' + moveTxt + '</span>';
+      if (!st.bgLoc) html += '<span style="color:#ff8a65;">缺后台定位权限</span>';
       if (st.phase === 'waiting') {
+        if (st.waitHint) html += '<span style="color:#ffb74d;">未检测到发车信号</span>';
         html += '<span id="forceDepartBtn" style="color:#4fc3f7;text-decoration:underline;">确认已发车</span>';
       }
       bar.innerHTML = html;
