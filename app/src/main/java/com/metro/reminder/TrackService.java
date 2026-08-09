@@ -77,6 +77,8 @@ public class TrackService extends Service {
     private static final long DWELL_MS = 6000;               // 小区需稳定停留时长才算一次切换
     private static final float AVG_SEG_M = 1300f;            // 平均站距(米)，用于 GPS 位移换算站序
     private static final long MIN_HANDOVER_GAP_MS = 40000;  // 基站相邻过站最小间隔(防站台多小区/行驶多小区连过站)
+    private static final long STOP_HOLD_MS = 3000;          // 持续无强振动多久判定列车"停稳"(到站)
+    private static final long MIN_TRAVEL_MS = 30000;        // 两站间最短可信行驶时间(防区间中途误判到站)
     private static final int PHASE_WAITING = 0;
     private static final int PHASE_RUNNING = 1;
     private static final int PHASE_ESTIMATING = 2;
@@ -134,6 +136,11 @@ public class TrackService extends Service {
     private long inertiaPulseTs = 0;       // 最近一次加速脉冲
     private int inertiaSpikes = 0;         // 去抖后的脉冲计数（列车持续振动累计）
     private long inertiaRunStart = 0;      // 连续振动起始时刻
+    // 惯性驱动站点（无信号估算模式）：实测列车"走/停"以对齐站点索引
+    private long lastStrongVibTs = 0;      // 最近一次强振动（列车运动）时刻
+    private boolean trainStopped = false;  // 最近一次判定：列车已停稳(到站)
+    private boolean trainEverMoved = false;
+    private long lastStationTs = 0;        // 最近一次站点对齐时刻(防区间中途误判)
 
     // 媒体
     private Vibrator vibrator;
@@ -210,6 +217,7 @@ public class TrackService extends Service {
                 // 只有检测到“车真的动了”才发车；无信号时不自动按时刻表起算，避免“假行程”
                 if (checkDepart()) depart();
             } else if (phase == PHASE_RUNNING || phase == PHASE_ESTIMATING) {
+                if (phase == PHASE_ESTIMATING) driveByInertia();   // 无信号：惯性实测"停/走"实时对齐站点
                 int fused = fusedIndex();
                 if (fused != displayIndex && fused <= lastIndex) {
                     displayIndex = fused;
@@ -248,6 +256,9 @@ public class TrackService extends Service {
         pendingCell = null;
         pendingSince = 0;
         lastHandoverTs = 0;
+        trainStopped = false;
+        trainEverMoved = true;
+        lastStationTs = System.currentTimeMillis();
         Log.i("TrackService", "depart -> " + (phase == PHASE_RUNNING ? "RUNNING" : "ESTIMATING"));
     }
 
@@ -256,17 +267,20 @@ public class TrackService extends Service {
         if (phase == PHASE_WAITING) depart();
     }
 
-    /** ETA 先验 + GPS 位移交叉验证，融合站序（无信号时退化为纯 ETA 估算） */
+    /** ETA 先验 + GPS 位移交叉验证，融合站序 */
     private int fusedIndex() {
         int etaIdx = eta.currentIndex();
-        int gpsIdx = hasGpsFix && gpsDist > 150f ? Math.round(gpsDist / AVG_SEG_M) : etaIdx;
-        int fused;
         if (hasGpsFix && gpsDist > 150f) {
-            fused = Math.round(etaIdx * 0.6f + gpsIdx * 0.4f);   // GPS 真有信号时参与纠偏
-        } else {
-            fused = etaIdx;                                       // 否则纯时刻表估算（已诚实标注）
+            // GPS 真有信号：ETA 先验 + GPS 位移交叉验证
+            int gpsIdx = Math.round(gpsDist / AVG_SEG_M);
+            return Math.min(Math.round(etaIdx * 0.6f + gpsIdx * 0.4f), lastIndex);
         }
-        return Math.min(fused, lastIndex);
+        if (cellAvailable && lastServingCell != null) {
+            // 有基站信号：ETA 先验为主，基站 handover 已另行 resync 锚定到真实站序
+            return Math.min(etaIdx, lastIndex);
+        }
+        // 纯估算(无信号)：显示完全由惯性实测驱动，禁止随死时刻表自行超前
+        return Math.min(displayIndex, lastIndex);
     }
 
     private boolean located() {
@@ -390,6 +404,36 @@ public class TrackService extends Service {
         }
     }
 
+    /**
+     * 无信号（估算）模式：用线性加速度传感器实测列车"走/停"来对齐站点索引。
+     *  - 列车持续强振动 => 行驶中；振动消失并持续 STOP_HOLD_MS => 判定"已停稳"= 到达下一站
+     *  - 停稳后再次强振动 => 判定"离站"= 离开当前站，重新锚定时刻表从该站起算
+     * 这样显示跟随真实停车/出站，不再落后于死时刻表 —— 这正是此前
+     * "已到站却显示途中、已开动才显示到这站"的根因（旧版惯性只点亮状态点，从不驱动站点）。
+     */
+    private void driveByInertia() {
+        long now = System.currentTimeMillis();
+        boolean strongNow = (now - lastStrongVibTs) < 1500;   // 1.5s 内有强振动 => 列车正在动
+        if (strongNow) {
+            if (trainStopped && displayIndex < lastIndex) {
+                // 由停稳恢复振动 => 列车离站，重新锚定时刻表(防止死表继续按原速推进)
+                trainStopped = false;
+                lastStationTs = now;
+                eta.resyncTo(displayIndex, now);
+            }
+        } else {
+            // 持续无强振动：已行驶足够时间 => 列车停稳 => 到达下一站
+            if (!trainStopped && trainEverMoved && displayIndex < lastIndex
+                    && (now - lastStationTs) > MIN_TRAVEL_MS) {
+                trainStopped = true;
+                displayIndex = Math.min(displayIndex + 1, lastIndex);
+                lastStationTs = now;
+                eta.resyncTo(displayIndex, now);
+                push();   // 触发到站 / 换乘 / 终点 提醒
+            }
+        }
+    }
+
     // ===================== GPS =====================
 
     private void setupGps() {
@@ -458,6 +502,7 @@ public class TrackService extends Service {
                         if (inertiaRunStart == 0) inertiaRunStart = now;
                     }
                     inertiaPulseTs = now;
+                    lastStrongVibTs = now;
                     inertiaMoving = true;
                 } else if (now - inertiaPulseTs > 3000) {
                     inertiaSpikes = 0;

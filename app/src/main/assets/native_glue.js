@@ -110,7 +110,7 @@
       }
       var phaseTxt = st.phase === 'waiting' ? '等待发车'
         : (st.phase === 'running' ? '行程中·定位'
-        : (st.phase === 'estimating' ? '估算中·无信号' : '已到达'));
+        : (st.phase === 'estimating' ? '估算中·惯性推算' : '已到达'));
       var gpsTxt = st.hasGps ? ('GPS卫星 ' + (st.gpsSats || 0)) : 'GPS无信号';
       var cellTxt = st.cellAvail ? ('基站 ' + (st.cell || '无')) : '基站不可用';
       var moveTxt = st.moving ? '● 移动中' : '○ 静止';
