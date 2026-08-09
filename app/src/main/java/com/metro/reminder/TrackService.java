@@ -76,6 +76,7 @@ public class TrackService extends Service {
     private static final long CELL_POLL_MS = 5000;           // 小区轮询兜底（华为机型必需）
     private static final long DWELL_MS = 6000;               // 小区需稳定停留时长才算一次切换
     private static final float AVG_SEG_M = 1300f;            // 平均站距(米)，用于 GPS 位移换算站序
+    private static final long MIN_HANDOVER_GAP_MS = 40000;  // 基站相邻过站最小间隔(防站台多小区/行驶多小区连过站)
     private static final int PHASE_WAITING = 0;
     private static final int PHASE_RUNNING = 1;
     private static final int PHASE_ESTIMATING = 2;
@@ -108,6 +109,7 @@ public class TrackService extends Service {
     private long waitStart = 0;
 
     private EtaEngine eta;
+    private long lastHandoverTs = 0;   // 上次基站过站时刻，用于最小间隔保护
 
     // 基站
     private TelephonyManager tm;
@@ -174,7 +176,7 @@ public class TrackService extends Service {
                 for (int i = 0; i < seg.length; i++) seg[i] = 150000;
             }
 
-            eta = new EtaEngine(seg);
+            eta = new EtaEngine(seg, 35000);   // 每站停靠约 35s，进站停车期间显示该站不超前
             displayIndex = 0;
             lastIndex = stations.length - 1;
             phase = PHASE_WAITING;
@@ -223,16 +225,18 @@ public class TrackService extends Service {
         }
     };
 
-    /** 是否检测到“车动了”——多源融合判定（排除手持抖动/单次点击） */
+    /** 是否检测到“车动了”——多源融合判定（排除手持抖动/站台换小区/单次点击） */
     private boolean checkDepart() {
         long now = System.currentTimeMillis();
         boolean gpsMove = hasGpsFix && (now - lastGpsTs < 5000) && (lastSpeed > 2.2f || gpsDist > 45f);
-        boolean cellMove = pendingCell != null && (now - pendingSince >= DWELL_MS)
-                && !TextUtils.equals(pendingCell, lastServingCell);
         // 惯性：需连续多次脉冲（≥4 次、持续 ≥2.5s），列车起步是持续振动，单击/抖动手机会被排除
         boolean inertiaMove = inertiaMoving && inertiaSpikes >= 4
                 && (inertiaRunStart > 0 && now - inertiaRunStart > 2500);
-        return gpsMove || cellMove || inertiaMove;
+        // 基站小区切换只能作为“车在动”的佐证，不能单独成立——
+        // 站台等待时手机也会在多个小区间切换，单独用它会误发车/误过站
+        boolean cellMove = pendingCell != null && (now - pendingSince >= DWELL_MS)
+                && !TextUtils.equals(pendingCell, lastServingCell) && (inertiaMoving || gpsMove);
+        return gpsMove || inertiaMove || cellMove;
     }
 
     private void depart() {
@@ -243,6 +247,7 @@ public class TrackService extends Service {
         lastLoc = null;
         pendingCell = null;
         pendingSince = 0;
+        lastHandoverTs = 0;
         Log.i("TrackService", "depart -> " + (phase == PHASE_RUNNING ? "RUNNING" : "ESTIMATING"));
     }
 
@@ -365,13 +370,22 @@ public class TrackService extends Service {
         return "X-" + ci.getCellConnectionStatus();
     }
 
-    /** 基站切换 → 过一站（仅在行程中校正 ETA） */
+    /**
+     * 基站切换 → 过一站（仅在行程中校正 ETA）。
+     * 关键修正：只有在列车确实“在行驶”(移动中) 时，才把切换当作过站证据；
+     * 站台静止等待时的小区切换一律忽略，否则还没上车就走过好几站。
+     * 另加最小站间间隔保护，避免一个站间内多小区连过。
+     */
     private void onHandover() {
         if (!running || (phase != PHASE_RUNNING && phase != PHASE_ESTIMATING)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastHandoverTs < MIN_HANDOVER_GAP_MS) return;
+        if (!moving && !inertiaMoving) return;   // 静止（站台等待）不计数
         int ni = Math.min(displayIndex + 1, lastIndex);
         if (ni != displayIndex) {
             displayIndex = ni;
-            eta.resyncTo(displayIndex, System.currentTimeMillis());
+            lastHandoverTs = now;
+            eta.resyncTo(displayIndex, now);
             push();
         }
     }
