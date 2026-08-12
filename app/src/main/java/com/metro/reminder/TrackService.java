@@ -79,6 +79,7 @@ public class TrackService extends Service {
     private static final long MIN_HANDOVER_GAP_MS = 40000;  // 基站相邻过站最小间隔(防站台多小区/行驶多小区连过站)
     private static final long STOP_HOLD_MS = 3000;          // 持续无强振动多久判定列车"停稳"(到站)
     private static final long MIN_TRAVEL_MS = 30000;        // 两站间最短可信行驶时间(防区间中途误判到站)
+    private static final long MIN_EVENT_GAP_MS = 45000;     // 两次"过站"事件最小间隔(硬防基站连切/误判冲站)
     private static final int PHASE_WAITING = 0;
     private static final int PHASE_RUNNING = 1;
     private static final int PHASE_ESTIMATING = 2;
@@ -140,7 +141,9 @@ public class TrackService extends Service {
     private long lastStrongVibTs = 0;      // 最近一次强振动（列车运动）时刻
     private boolean trainStopped = false;  // 最近一次判定：列车已停稳(到站)
     private boolean trainEverMoved = false;
-    private long lastStationTs = 0;        // 最近一次站点对齐时刻(防区间中途误判)
+    private long lastStationTs = 0;        // 最近一次"开始行驶"时刻(用于 MIN_TRAVEL 防误判)
+    private long lastEventTs = 0;          // 最近一次过站事件时刻(统一门控，硬防冲站)
+    private long lastGpsMoveTs = 0;        // 最近一次 GPS 显示运动中时刻(用于 GPS 静止佐证到站)
 
     // 媒体
     private Vibrator vibrator;
@@ -217,11 +220,11 @@ public class TrackService extends Service {
                 // 只有检测到“车真的动了”才发车；无信号时不自动按时刻表起算，避免“假行程”
                 if (checkDepart()) depart();
             } else if (phase == PHASE_RUNNING || phase == PHASE_ESTIMATING) {
-                if (phase == PHASE_ESTIMATING) driveByInertia();   // 无信号：惯性实测"停/走"实时对齐站点
-                int fused = fusedIndex();
-                if (fused != displayIndex && fused <= lastIndex) {
-                    displayIndex = fused;
-                    push();   // 触发 JS 端的前一站/换乘/到达提醒判定
+                long now = System.currentTimeMillis();
+                if (phase == PHASE_ESTIMATING) driveByInertia();   // 无信号：惯性实测"停/走"，到站时调 onStationReached
+                // 有 GPS 且已静止 6s（地面段站台）=> 到站佐证
+                if (hasGpsFix && lastSpeed < 0.8f && (now - lastGpsMoveTs) > 6000) {
+                    onStationReached();
                 }
                 // RUNNING 与 ESTIMATING 之间按信号有无自动切换显示
                 if (phase == PHASE_RUNNING && !located()) phase = PHASE_ESTIMATING;
@@ -259,6 +262,8 @@ public class TrackService extends Service {
         trainStopped = false;
         trainEverMoved = true;
         lastStationTs = System.currentTimeMillis();
+        lastEventTs = System.currentTimeMillis();
+        lastGpsMoveTs = System.currentTimeMillis();
         Log.i("TrackService", "depart -> " + (phase == PHASE_RUNNING ? "RUNNING" : "ESTIMATING"));
     }
 
@@ -267,19 +272,12 @@ public class TrackService extends Service {
         if (phase == PHASE_WAITING) depart();
     }
 
-    /** ETA 先验 + GPS 位移交叉验证，融合站序 */
+    /**
+     * 权威站序只由"事件"推进（onStationReached / 用户校正 / GPS 硬锚），
+     * 绝不由自由奔跑的时刻表驱动——这是杜绝"冲到终点 / 越走越乱"的根本。
+     * 此处直接返回事件驱动的 displayIndex；ETA 仅用于门控与预计提示。
+     */
     private int fusedIndex() {
-        int etaIdx = eta.currentIndex();
-        if (hasGpsFix && gpsDist > 150f) {
-            // GPS 真有信号：ETA 先验 + GPS 位移交叉验证
-            int gpsIdx = Math.round(gpsDist / AVG_SEG_M);
-            return Math.min(Math.round(etaIdx * 0.6f + gpsIdx * 0.4f), lastIndex);
-        }
-        if (cellAvailable && lastServingCell != null) {
-            // 有基站信号：ETA 先验为主，基站 handover 已另行 resync 锚定到真实站序
-            return Math.min(etaIdx, lastIndex);
-        }
-        // 纯估算(无信号)：显示完全由惯性实测驱动，禁止随死时刻表自行超前
         return Math.min(displayIndex, lastIndex);
     }
 
@@ -290,6 +288,7 @@ public class TrackService extends Service {
     private void updateMoving() {
         long now = System.currentTimeMillis();
         boolean gpsMove = hasGpsFix && (now - lastGpsTs < 5000) && (lastSpeed > 1.5f);
+        if (gpsMove) lastGpsMoveTs = now;   // 记录 GPS 运动中时刻，用于静止佐证到站
         boolean inertiaMove = inertiaMoving && (now - inertiaPulseTs < 4000);
         this.moving = gpsMove || inertiaMove
                 || (pendingCell != null && (now - pendingSince >= DWELL_MS)
@@ -385,51 +384,61 @@ public class TrackService extends Service {
     }
 
     /**
-     * 基站切换 → 过一站（仅在行程中校正 ETA）。
-     * 关键修正：只有在列车确实“在行驶”(移动中) 时，才把切换当作过站证据；
-     * 站台静止等待时的小区切换一律忽略，否则还没上车就走过好几站。
-     * 另加最小站间间隔保护，避免一个站间内多小区连过。
+     * 基站切换作为"过一站"的佐证，统一汇入 onStationReached 门控。
+     * 只有列车确实在行驶(移动中) 时的切换才算数；站台静止等待的小区切换忽略，
+     * 否则还没上车就走过好几站。真正的计数/封顶/防冲站逻辑都在 onStationReached。
      */
     private void onHandover() {
         if (!running || (phase != PHASE_RUNNING && phase != PHASE_ESTIMATING)) return;
-        long now = System.currentTimeMillis();
-        if (now - lastHandoverTs < MIN_HANDOVER_GAP_MS) return;
         if (!moving && !inertiaMoving) return;   // 静止（站台等待）不计数
-        int ni = Math.min(displayIndex + 1, lastIndex);
-        if (ni != displayIndex) {
-            displayIndex = ni;
-            lastHandoverTs = now;
-            eta.resyncTo(displayIndex, now);
-            push();
-        }
+        onStationReached();
     }
 
     /**
-     * 无信号（估算）模式：用线性加速度传感器实测列车"走/停"来对齐站点索引。
-     *  - 列车持续强振动 => 行驶中；振动消失并持续 STOP_HOLD_MS => 判定"已停稳"= 到达下一站
-     *  - 停稳后再次强振动 => 判定"离站"= 离开当前站，重新锚定时刻表从该站起算
-     * 这样显示跟随真实停车/出站，不再落后于死时刻表 —— 这正是此前
-     * "已到站却显示途中、已开动才显示到这站"的根因（旧版惯性只点亮状态点，从不驱动站点）。
+     * 统一的"过一站"推进（所有信号源：基站/惯性/GPS 都走这里）。
+     * 关键保护：
+     *  1) 距上次过站 < MIN_EVENT_GAP_MS 直接忽略 —— 硬防基站连切 / 惯性抖动连过站；
+     *  2) 下一站即终点(lastIndex)时自动模式绝不宣布，必须等用户确认或 GPS 硬锚 —— 杜绝"提前显示已到站结束"；
+     *  3) 用真实到站把时刻表重新锚定到 ni，使后续估算跟真实节奏，漂移不会累积。
+     * force=true 用于用户手动"已过一站"：跳过门控与终点封顶，尊重人工校正。
+     */
+    private void onStationReached() { onStationReached(false); }
+    private void onStationReached(boolean force) {
+        if (!running || (phase != PHASE_RUNNING && phase != PHASE_ESTIMATING)) return;
+        long now = System.currentTimeMillis();
+        if (displayIndex >= lastIndex) return;                       // 已在终点或之后
+        if (!force && now - lastEventTs < MIN_EVENT_GAP_MS) return;  // 太近，忽略(防连过/误判)
+        int schedIdx = eta.currentIndex();
+        if (!force && schedIdx < displayIndex) return;               // 时刻表还没到当前站时间 -> 误报，忽略
+        int ni = displayIndex + 1;
+        if (!force && ni >= lastIndex) return;                       // 下一站即终点：等用户/GPS 确认，不自动
+        displayIndex = ni;
+        lastEventTs = now;
+        eta.resyncTo(ni, now);                                      // 真实到站 -> 重新锚定时刻表
+        push();                                                     // 触发到站/换乘提醒
+    }
+
+    /**
+     * 无信号（估算）模式：用线性加速度传感器实测列车"走/停"。
+     *  - 持续强振动 => 行驶中；振动消失并持续 STOP_HOLD_MS 且已行驶≥MIN_TRAVEL => 判定"停稳"= 到站
+     *  - 停稳后再次强振动 => 列车离站，重置行驶计时，允许下一次到站判定
+     * 检测到"到站"时调用统一的 onStationReached()（含封顶/门控），不直接 +1。
      */
     private void driveByInertia() {
         long now = System.currentTimeMillis();
         boolean strongNow = (now - lastStrongVibTs) < 1500;   // 1.5s 内有强振动 => 列车正在动
         if (strongNow) {
-            if (trainStopped && displayIndex < lastIndex) {
-                // 由停稳恢复振动 => 列车离站，重新锚定时刻表(防止死表继续按原速推进)
+            if (trainStopped) {
+                // 由停稳恢复振动 => 列车离站，重置行驶计时，允许下一次到站判定
                 trainStopped = false;
                 lastStationTs = now;
-                eta.resyncTo(displayIndex, now);
             }
         } else {
-            // 持续无强振动：已行驶足够时间 => 列车停稳 => 到达下一站
-            if (!trainStopped && trainEverMoved && displayIndex < lastIndex
-                    && (now - lastStationTs) > MIN_TRAVEL_MS) {
+            // 持续无强振动且已行驶足够时间 => 列车停稳 => 到站
+            if (!trainStopped && trainEverMoved && (now - lastStationTs) > MIN_TRAVEL_MS) {
                 trainStopped = true;
-                displayIndex = Math.min(displayIndex + 1, lastIndex);
                 lastStationTs = now;
-                eta.resyncTo(displayIndex, now);
-                push();   // 触发到站 / 换乘 / 终点 提醒
+                onStationReached();   // 由统一逻辑决定 +1（含时刻表门控 / 终点封顶）
             }
         }
     }
@@ -621,11 +630,12 @@ public class TrackService extends Service {
         if (idx < 0) idx = 0;
         if (idx > lastIndex) idx = lastIndex;
         displayIndex = idx;
+        lastEventTs = System.currentTimeMillis();   // 用户校正也算一次锚定，重置过站门控
         if (phase == PHASE_RUNNING || phase == PHASE_ESTIMATING) eta.resyncTo(idx, System.currentTimeMillis());
         push();
     }
 
-    public void advanceManual() { onHandover(); }
+    public void advanceManual() { onStationReached(true); }   // 用户手动"已过一站"：跳过门控，尊重人工校正
 
     public void stopTracking() {
         running = false;

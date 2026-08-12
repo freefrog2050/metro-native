@@ -114,8 +114,11 @@
       var gpsTxt = st.hasGps ? ('GPS卫星 ' + (st.gpsSats || 0)) : 'GPS无信号';
       var cellTxt = st.cellAvail ? ('基站 ' + (st.cell || '无')) : '基站不可用';
       var moveTxt = st.moving ? '● 移动中' : '○ 静止';
+      var di = st.idx | 0;
       var html = '<span>状态：' + phaseTxt + '</span><span>' + gpsTxt + '</span><span>' + cellTxt + '</span><span>' + moveTxt + '</span>';
       if (!st.bgLoc) html += '<span style="color:#ff8a65;">缺后台定位权限</span>';
+      if (di === (state.tripStations ? state.tripStations.length - 2 : -1))
+        html += '<span style="color:#ffd54f;">终点站请到站后点“校正”确认</span>';
       if (st.phase === 'waiting') {
         if (st.waitHint) html += '<span style="color:#ffb74d;">未检测到发车信号</span>';
         html += '<span id="forceDepartBtn" style="color:#4fc3f7;text-decoration:underline;">确认已发车</span>';
